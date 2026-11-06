@@ -450,6 +450,7 @@ module LIS_histDataMod
   public :: LIS_MOC_AC_ETo
   public :: LIS_MOC_AC_Rain
   public :: LIS_MOC_AC_Irrigation
+  public :: LIS_MOC_AC_IrriCum
   public :: LIS_MOC_AC_Tmin
   public :: LIS_MOC_AC_Tmax
   public :: LIS_MOC_AC_RootingDepth
@@ -988,6 +989,7 @@ module LIS_histDataMod
    integer :: LIS_MOC_AC_ETo  = -9999
    integer :: LIS_MOC_AC_Rain  = -9999
    integer :: LIS_MOC_AC_Irrigation  = -9999
+   integer :: LIS_MOC_AC_IrriCum  = -9999
    integer :: LIS_MOC_AC_Tmin  = -9999
    integer :: LIS_MOC_AC_Tmax  = -9999
    integer :: LIS_MOC_AC_RootingDepth  = -9999
@@ -4761,6 +4763,18 @@ contains
          "irrigation",rc)
     if ( rc == 1 ) then
        call register_dataEntry(LIS_MOC_LSM_COUNT,LIS_MOC_AC_Irrigation,&
+            LIS_histData(n)%head_lsm_list,&
+            n,1,ntiles,(/"mm"/),1,(/"-"/),1,1,1,&
+            model_patch=.true.)
+    endif
+
+    call ESMF_ConfigFindLabel(modelSpecConfig,"AC_IrriCum:",rc=rc)
+    call get_moc_attributes(modelSpecConfig, LIS_histData(n)%head_lsm_list, &
+         "AC_IrriCum",&
+         "cumulative_irrigation",&
+         "cumulative irrigation since start of sim period",rc)
+    if ( rc == 1 ) then
+       call register_dataEntry(LIS_MOC_LSM_COUNT,LIS_MOC_AC_IrriCum,&
             LIS_histData(n)%head_lsm_list,&
             n,1,ntiles,(/"mm"/),1,(/"-"/),1,1,1,&
             model_patch=.true.)

@@ -1428,6 +1428,9 @@ subroutine AC72_main(n)
         ![ 14] output variable: irrigation (unit=mm).  *** irrigation
         call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_AC_Irrigation, value = AC72_struc(n)%ac72(t)%Irrigation, &
              vlevel=1, unit="mm", direction="-", surface_type = LIS_rc%lsm_index)
+        ![ 14b] output variable: IrriCum (unit=mm).  *** cumulative irrigation since start of sim period (1 Jan)
+        call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_AC_IrriCum, value = AC72_struc(n)%ac72(t)%SumWaBal%Irrigation, &
+             vlevel=1, unit="mm", direction="-", surface_type = LIS_rc%lsm_index)
         ![ 15] output variable: StExp (unit=%).  *** expansion stress
         call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_AC_StExp, value = AC72_struc(n)%ac72(t)%StressLeaf, &
              vlevel=1, unit="%", direction="-", surface_type = LIS_rc%lsm_index)

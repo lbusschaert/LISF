@@ -3677,6 +3677,12 @@ subroutine DetermineCCiGDD(CCxTotal, CCoTotal, &
                     else
                         ! GDDCDC is adjusted to degree of stress
                         ! time required to reach CCiprev with GDDCDCadjusted
+                        if (abs(GetCCiTopEarlySen()) < epsilon(0._sp)) then
+                            call SetCCiTopEarlySen(epsilon(1._sp))
+                        end if
+                        if (abs(GDDCDCadjusted) < epsilon(0._sp)) then
+                            GDDCDCadjusted = epsilon(1._sp)
+                        end if
                         GDDtTemp = (log(1._sp &
                                         + (1._sp - GetCCiprev()/GetCCiTopEarlySen()) &
                                                                      /0.05_sp)) &

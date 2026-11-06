@@ -1530,6 +1530,7 @@ subroutine AC72_setup()
          AC72_struc(n)%ac72(t)%RootingDepth            = -9999.0
          AC72_struc(n)%ac72(t)%CCiActual               = -9999.0
          AC72_struc(n)%ac72(t)%SumWaBal%YieldPart      = -9999.0
+         AC72_struc(n)%ac72(t)%SumWaBal%Irrigation     = -9999.0
          AC72_struc(n)%ac72(t)%Irrigation              = -9999.0
          AC72_struc(n)%ac72(t)%StressLeaf              = -9999.0
          AC72_struc(n)%ac72(t)%StressSenescence        = -9999.0
