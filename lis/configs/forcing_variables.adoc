@@ -76,6 +76,8 @@ PARDF:      0  1  -       # Photosynthetically Active Diffuse Radiation
 SWnet:      0  1  -       # Net Shortwave Radiation at the Surface
 PET:        0  1  kg/m2s  # Potential ET
 RefET:      0  1  kg/m2s  # Reference ET
+Tmin:       0  1  K       # Daily minimum near surface air temperature
+Tmax:       0  1  K       # Daily maximum near surface air temperature
 CAPE:       0  1  J/kg    # Convective Available Potential Energy
 LPressure:  0  1  Pa      # Level pressure
 O3:         0  1  -       # Ozone concentration

@@ -18,13 +18,13 @@ subroutine AC72_f2t(n)
 
   ! !USES:
   use AC72_lsmMod
+  use ac72_prep_f, only       : AC72_order_tminmax
   use ESMF
   use LIS_constantsMod, only: LIS_CONST_G, LIS_CONST_TKFRZ
   use LIS_coreMod, only       : LIS_rc, LIS_surface, LIS_config
   use LIS_FORC_AttributesMod
-  use LIS_logMod, only        : LIS_verify
+  use LIS_logMod, only        : LIS_verify, LIS_logunit
   use LIS_metforcingMod, only : LIS_FORC_State
-  use agera5_forcingMod, only : agera5_struc
   implicit none
 
   ! !ARGUMENTS:
@@ -101,6 +101,9 @@ subroutine AC72_f2t(n)
   type(ESMF_Field)  :: etoField
   real, pointer     :: eto(:)
 
+  logical           :: swapped
+  integer           :: nswap
+
   ! Declare logical to check if AgERA5 is used and check
 
   isAgERA5 = .false.
@@ -110,41 +113,66 @@ subroutine AC72_f2t(n)
    endif
 
   if (isAgERA5) then
-     ! For AgERA5, read directly from agera5_struc%metdata1
-     ! metdata1 dimensions: (1, nvars, ngrid)
-     ! Variables: 1=Rainf, 2=ETo, 3=Tmin, 4=Tmax
-     
+     ! For AgERA5, the daily fields are taken from the LIS forcing state
+     ! (filled in timeinterp_agera5, possibly perturbed in
+     ! LIS_perturb_forcing). Fields are in tile space (incl. ensembles).
+     ! Units: Rainf [mm/s], RefET [mm/s], Tmin/Tmax [K]
+
+     ! get rainfall rate
+     call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Rainf%varname(1)), pcpField, rc=status)
+     call LIS_verify(status, "AC72_f2t: error getting Rainf (AgERA5)")
+     call ESMF_FieldGet(pcpField, localDE = 0, farrayPtr = pcp, rc = status)
+     call LIS_verify(status, "AC72_f2t: error retrieving Rainf (AgERA5)")
+
+     ! get reference ET
+     call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_RefET%varname(1)), etoField, rc=status)
+     call LIS_verify(status, "AC72_f2t: error getting RefET (AgERA5)")
+     call ESMF_FieldGet(etoField, localDE = 0, farrayPtr = eto, rc = status)
+     call LIS_verify(status, "AC72_f2t: error retrieving RefET (AgERA5)")
+
+     ! get daily minimum temperature
+     call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Tmin%varname(1)), tminField, rc=status)
+     call LIS_verify(status, "AC72_f2t: error getting Tmin (AgERA5)")
+     call ESMF_FieldGet(tminField, localDE = 0, farrayPtr = tmin, rc = status)
+     call LIS_verify(status, "AC72_f2t: error retrieving Tmin (AgERA5)")
+
+     ! get daily maximum temperature
+     call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Tmax%varname(1)), tmaxField, rc=status)
+     call LIS_verify(status, "AC72_f2t: error getting Tmax (AgERA5)")
+     call ESMF_FieldGet(tmaxField, localDE = 0, farrayPtr = tmax, rc = status)
+     call LIS_verify(status, "AC72_f2t: error retrieving Tmax (AgERA5)")
+
+     nswap = 0
      do t=1, LIS_rc%npatch(n, LIS_rc%lsm_index)
         tid = LIS_surface(n, LIS_rc%lsm_index)%tile(t)%tile_id
-        
+
         ! precipitation
-        if (agera5_struc(n)%metdata1(1,1,tid) .ne. LIS_rc%udef) then
-           AC72_struc(n)%ac72(t)%prcp = agera5_struc(n)%metdata1(1,1,tid)
+        if (pcp(tid) .ne. LIS_rc%udef) then
+           AC72_struc(n)%ac72(t)%prcp = pcp(tid)
         else
            AC72_struc(n)%ac72(t)%prcp = 0.0
         endif
-        
+
         ! ETo
-        if (agera5_struc(n)%metdata1(1,2,tid) .ne. LIS_rc%udef) then
-           AC72_struc(n)%ac72(t)%eto = agera5_struc(n)%metdata1(1,2,tid) 
+        if (eto(tid) .ne. LIS_rc%udef) then
+           AC72_struc(n)%ac72(t)%eto = eto(tid)
         else
            AC72_struc(n)%ac72(t)%eto = 0.0
         endif
-        
-        ! Tmin
-        if (agera5_struc(n)%metdata1(1,3,tid) .ne. LIS_rc%udef) then
-           AC72_struc(n)%ac72(t)%tmin = agera5_struc(n)%metdata1(1,3,tid)
-        else
-           AC72_struc(n)%ac72(t)%tmin = LIS_rc%udef
-        endif
-        
-        ! Tmax
-        if (agera5_struc(n)%metdata1(1,4,tid) .ne. LIS_rc%udef) then
-           AC72_struc(n)%ac72(t)%tmax = agera5_struc(n)%metdata1(1,4,tid)
-        else
-           AC72_struc(n)%ac72(t)%tmax = LIS_rc%udef
-        endif
+
+        ! Tmin / Tmax (udef is passed on and caught in AC72_main)
+        AC72_struc(n)%ac72(t)%tmin = tmin(tid)
+        AC72_struc(n)%ac72(t)%tmax = tmax(tid)
+
+        ! Separately perturbed Tmin/Tmax can cross: enforce Tmin <= Tmax
+        call AC72_order_tminmax(AC72_struc(n)%ac72(t)%tmin, &
+             AC72_struc(n)%ac72(t)%tmax, swapped)
+        if (swapped) nswap = nswap + 1
      enddo
+     if (nswap .gt. 0) then
+        write(LIS_logunit,*) '[WARN] AC72_f2t: Tmin > Tmax after perturbation, swapped for ', &
+             nswap, ' tiles'
+     endif
    else
 
       !!! GET FORCING FIELDS FROM LIS

@@ -16,7 +16,8 @@ module LIS_FORC_AttributesMod
 !  14 Nov 2002    Sujay Kumar  Initial Specification
 !  26 May 2011    Soni Yatheendradas    Potential ET variables added For FEWSNET 
 !  14 Mar 2014    David Mocko: Added CAPE, CH, and CM to forcing variables
-! 
+!  18 Nov 2026    Louise Busschaert: Added daily Tmin and Tmax (AgERA5/AC72)
+!
   use ESMF
 
   implicit none 
@@ -65,6 +66,9 @@ module LIS_FORC_AttributesMod
   
   public :: LIS_FORC_PET ! SY for FEWSNET
   public :: LIS_FORC_RefET ! SY for FEWSNET
+
+  public :: LIS_FORC_Tmin ! daily minimum air temperature (AgERA5)
+  public :: LIS_FORC_Tmax ! daily maximum air temperature (AgERA5)
 
   public :: LIS_FORC_CMFORC ! dmm
   public :: LIS_FORC_CHFORC ! dmm for NLDAS-2
@@ -130,6 +134,9 @@ module LIS_FORC_AttributesMod
 
   type(forc_attrib_type)   :: LIS_FORC_PET ! SY for FEWSNET
   type(forc_attrib_type)   :: LIS_FORC_RefET ! SY for FEWSNET
+
+  type(forc_attrib_type)   :: LIS_FORC_Tmin ! daily minimum air temperature (AgERA5)
+  type(forc_attrib_type)   :: LIS_FORC_Tmax ! daily maximum air temperature (AgERA5)
 
   type(forc_attrib_type)   :: LIS_FORC_CMFORC ! dmm
   type(forc_attrib_type)   :: LIS_FORC_CHFORC ! dmm for NLDAS-2

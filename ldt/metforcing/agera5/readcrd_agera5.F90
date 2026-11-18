@@ -42,11 +42,11 @@ subroutine readcrd_agera5()
   enddo
 
   ! New! - Added static AgERA5 terrain height map option:
-  call ESMF_ConfigFindLabel(LDT_config,"AgERA5 terrain height file:",rc=rc)
+  call ESMF_ConfigFindLabel(LDT_config,"AgERA5 forcing terrain height file:",rc=rc)
   do n=1,LDT_rc%nnest
      call ESMF_ConfigGetAttribute(LDT_config,agera5_struc(n)%agera5hgt_file,rc=rc)
      call LDT_verify(rc,&
-          'AgERA5 terrain height file: not defined')
+          'AgERA5 forcing terrain height file: not defined')
   enddo
 
   do n=1,LDT_rc%nnest

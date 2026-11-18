@@ -734,7 +734,16 @@ subroutine AC72_setup()
            endif    
         elseif (LIS_rc%metforc(m) == "AgERA5") then
               AC72_struc(n)%forchgt_tq = 2
-              AC72_struc(n)%forchgt_uv = 2                       
+              AC72_struc(n)%forchgt_uv = 2
+              ! AgERA5 provides daily values that are held in the forcing
+              ! state and (re)perturbed once per day: a sub-daily LIS
+              ! timestep is not supported
+              if (LIS_rc%nts(n) .lt. 86400.0) then
+                 write(LIS_logunit,*) "[ERR] AC72 with AgERA5 requires a daily LIS timestep"
+                 write(LIS_logunit,*) "[ERR] Current LIS timestep (s): ", LIS_rc%nts(n)
+                 write(LIS_logunit,*) "[ERR] Program stopping ..."
+                 call LIS_endrun
+              endif
         else
            write(LIS_logunit,*) "[ERR] AC72 only runs with the following met forcings: ERA5, MERRA2, NLDAS2"
            write(LIS_logunit,*) "[ERR] Program stopping ..."

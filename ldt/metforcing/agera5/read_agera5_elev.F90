@@ -104,7 +104,7 @@ subroutine read_agera5_elev( n, findex, agera5elev, elevdiff )
 ! -------------------------------------------------------------------
 ! Open and Read-in Forcing Terrain Hght File - Bring to LIS run domain
 ! -------------------------------------------------------------------
-   write(LDT_logunit,*) "[INFO] Reading the AgERA5 terrain height file: ", &
+   write(LDT_logunit,*) "[INFO] Reading the AgERA5 forcing terrain height file: ", &
         trim(agera5_struc(n)%agera5hgt_file)
 
 #if (defined USE_NETCDF4) 

@@ -12,6 +12,48 @@ module ac72_prep_f
 contains
   !BOP
   !
+  ! !ROUTINE: AC72_order_tminmax
+  ! \label{AC72_order_tminmax}
+  !
+  ! !REVISION HISTORY:
+  !  18 Nov 2026, Louise Busschaert; initial implementation
+  !
+  ! !INTERFACE:
+  subroutine AC72_order_tminmax(tmin, tmax, swapped)
+
+    ! !USES:
+    use LIS_coreMod, only: LIS_rc
+    !
+    ! !DESCRIPTION:
+    !
+    !  Ensures Tmin <= Tmax. Tmin and Tmax can be perturbed separately
+    !  (e.g. AgERA5 daily forcing with GMAO perturbations), so they can
+    !  cross when the daily range is small. In that case, both values are
+    !  swapped, which preserves the daily mean (Tmin+Tmax)/2.
+    !  Undefined values are left untouched.
+    !
+    !EOP
+
+    implicit none
+
+    real,    intent(inout) :: tmin
+    real,    intent(inout) :: tmax
+    logical, intent(out)   :: swapped
+
+    real                   :: tmp
+
+    swapped = .false.
+    if ((tmin .eq. LIS_rc%udef) .or. (tmax .eq. LIS_rc%udef)) return
+    if (tmin .gt. tmax) then
+       tmp  = tmin
+       tmin = tmax
+       tmax = tmp
+       swapped = .true.
+    endif
+  end subroutine AC72_order_tminmax
+
+  !BOP
+  !
   ! !ROUTINE: AC72_ETo_calc
   ! \label{AC72_ETo_calc}
   !
@@ -126,8 +168,6 @@ contains
     use LIS_PRIV_rcMod,     only: lisrcdec
     use LIS_timeMgrMod,     only: LIS_advance_timestep, LIS_is_last_step
     use gmaopert_Mod,       only: forcPert, forcpertdec
-
-    use agera5_forcingMod,  only: agera5_struc
     !
     ! !DESCRIPTION:
     !
@@ -147,8 +187,10 @@ contains
     type(lisrcdec)        :: LIS_rc_saved
     type(forcpertdec), allocatable :: forcPert_saved(:)
     integer               :: i, j, k, t, status, met_ts, m, tid
-    integer               :: yr_start, gindex
+    integer               :: yr_start
     logical               :: using_agera5
+    logical               :: swapped
+    integer               :: nswap
     real, parameter :: lapse = -0.0065
 
     ! Near Surface Air Temperature [K]
@@ -158,6 +200,10 @@ contains
     ! Rainfall Rate [kg m-2 s-1]
     type(ESMF_Field)  :: pcpField
     real, pointer     :: pcp(:)
+
+    ! Daily minimum/maximum temperature [K] (AgERA5)
+    type(ESMF_Field)  :: tminField, tmaxField
+    real, pointer     :: tmin(:), tmax(:)
 
     external :: finalmetforc, initmetforc
 
@@ -223,24 +269,46 @@ contains
 
     call LIS_resetTimeMgr
 
+    nswap = 0
     day_loop: do i=1,366
          
       if (using_agera5) then
-            ! *** NEW AgERA5 PATH ***
-         call get_agera5(n,1)  ! This populates metdata1
-            
+         ! AgERA5 path: daily Tmin/Tmax/Rainf from the (perturbed) forcing
+         ! state, same treatment as in AC72_f2t
+         call LIS_get_met_forcing(n)
+         call LIS_perturb_forcing(n)
+
+         call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Tmin%varname(1)), tminField, rc=status)
+         call LIS_verify(status, "ac72_read_Trecord: error getting Tmin (AgERA5)")
+         call ESMF_FieldGet(tminField, localDE=0, farrayPtr=tmin, rc=status)
+         call LIS_verify(status, "ac72_read_Trecord: error retrieving Tmin (AgERA5)")
+
+         call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Tmax%varname(1)), tmaxField, rc=status)
+         call LIS_verify(status, "ac72_read_Trecord: error getting Tmax (AgERA5)")
+         call ESMF_FieldGet(tmaxField, localDE=0, farrayPtr=tmax, rc=status)
+         call LIS_verify(status, "ac72_read_Trecord: error retrieving Tmax (AgERA5)")
+
+         if (AC72_struc(n)%Rainfall_crit) then
+            call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Rainf%varname(1)), pcpField, rc=status)
+            call LIS_verify(status, "ac72_read_Trecord: error getting Rainf (AgERA5)")
+            call ESMF_FieldGet(pcpField, localDE=0, farrayPtr=pcp, rc=status)
+            call LIS_verify(status, "ac72_read_Trecord: error retrieving Rainf (AgERA5)")
+         endif
+
          do t=1,LIS_rc%npatch(n,LIS_rc%lsm_index)
-            ! *** KEY FIX: Use gindex, not tile_id ***
-            gindex = LIS_surface(n, LIS_rc%lsm_index)%tile(t)%index
-               
-            ! *** KEY FIX: Direct access to metdata1 with gindex ***
-            daily_tmin_arr(t,i) = agera5_struc(n)%metdata1(1, 3, gindex)  ! Tmin [K]
-            daily_tmax_arr(t,i) = agera5_struc(n)%metdata1(1, 4, gindex)  ! Tmax [K]
+            tid = LIS_surface(n, LIS_rc%lsm_index)%tile(t)%tile_id
+
+            daily_tmin_arr(t,i) = tmin(tid)  ! Tmin [K]
+            daily_tmax_arr(t,i) = tmax(tid)  ! Tmax [K]
+            ! Separately perturbed Tmin/Tmax can cross: enforce Tmin <= Tmax
+            call AC72_order_tminmax(daily_tmin_arr(t,i), daily_tmax_arr(t,i), swapped)
+            if (swapped) nswap = nswap + 1
+
             if (AC72_struc(n)%Rainfall_crit) then
-               daily_pcp_arr(t,i) = agera5_struc(n)%metdata1(1, 1, gindex) * 86400.0
+               daily_pcp_arr(t,i) = pcp(tid) * 86400.0  ! mm/s -> mm/day
             endif
          enddo
-            
+
          call LIS_advance_timestep(LIS_rc)
             
       else
@@ -253,7 +321,8 @@ contains
             subdaily_arr(:,j) = tmp
 
           if (AC72_struc(n)%Rainfall_crit) then
-            call LIS_perturb_forcing(n)
+            ! Note: forcing state already perturbed above (no second call,
+            ! which would perturb twice and advance the random sequence)
             ! Get and store rainfall (for sowing/planting based on rainfall criterion)
             call ESMF_StateGet(LIS_FORC_State(n), trim(LIS_FORC_Rainf%varname(1)), pcpField, rc=status)
             call LIS_verify(status, "AC72_f2t: error getting Rainf")
@@ -284,6 +353,11 @@ contains
 
     if (.not. using_agera5) then
        deallocate(subdaily_arr)
+    endif
+
+    if (nswap .gt. 0) then
+       write(LIS_logunit,*) '[WARN] AC72 temperature record: Tmin > Tmax after perturbation, swapped ', &
+            nswap, ' tile-days'
     endif
 
     ! lapse-rate correct the temperature records

@@ -49,6 +49,8 @@ module LIS_metforcingMod
 !   \item{\tt snowf: Total snowfall ($mm/s$)}
 !   \item{\tt PET: Potential ET for FEWSNET ($mm/s$)}
 !   \item{\tt RefET: Reference ET for FEWSNET ($mm/s$)}
+!   \item{\tt Tmin: Daily minimum near surface air temperature ($K$)}
+!   \item{\tt Tmax: Daily maximum near surface air temperature ($K$)}
 !   \item{\tt CAPE: Convective Available Potential Energy from NLDAS-2 ($J/kg$)}
 !   \end{itemize}
 !
@@ -391,6 +393,15 @@ contains
          "Reference ET", tnvars,status)
 ! End for FEWSNET
 
+! Daily minimum/maximum air temperature (AgERA5)
+    call ESMF_ConfigFindLabel(forcConfig,"Tmin:",rc=status)
+    call get_forcingvar_attributes(forcConfig,LIS_FORC_Tmin,&
+         "Minimum Near Surface Air Temperature", tnvars,status)
+
+    call ESMF_ConfigFindLabel(forcConfig,"Tmax:",rc=status)
+    call get_forcingvar_attributes(forcConfig,LIS_FORC_Tmax,&
+         "Maximum Near Surface Air Temperature", tnvars,status)
+
 ! CAPE available from NLDAS-2
     call ESMF_ConfigFindLabel(forcConfig,"CAPE:",rc=status)
     call get_forcingvar_attributes(forcConfig,LIS_FORC_CAPE,&
@@ -624,6 +635,15 @@ contains
          "Reference ET", tnvars,status)
 ! End for FEWSNET
 
+! Daily minimum/maximum air temperature (AgERA5)
+    call ESMF_ConfigFindLabel(forcConfig,"Tmin:",rc=status)
+    call get_forcingvar_attributes(forcConfig,LIS_FORC_Tmin,&
+         "Minimum Near Surface Air Temperature", tnvars,status)
+
+    call ESMF_ConfigFindLabel(forcConfig,"Tmax:",rc=status)
+    call get_forcingvar_attributes(forcConfig,LIS_FORC_Tmax,&
+         "Maximum Near Surface Air Temperature", tnvars,status)
+
 ! CAPE available from NLDAS-2
     call ESMF_ConfigFindLabel(forcConfig,"CAPE:",rc=status)
     call get_forcingvar_attributes(forcConfig,LIS_FORC_CAPE,&
@@ -812,6 +832,10 @@ contains
             LIS_FORC_Base_State(n,:),LIS_FORC_PET)
        call add_forcing_fields(n,LIS_FORC_State(n),&
             LIS_FORC_Base_State(n,:),LIS_FORC_RefET)
+       call add_forcing_fields(n,LIS_FORC_State(n),&
+            LIS_FORC_Base_State(n,:),LIS_FORC_Tmin)
+       call add_forcing_fields(n,LIS_FORC_State(n),&
+            LIS_FORC_Base_State(n,:),LIS_FORC_Tmax)
        call add_forcing_fields(n,LIS_FORC_State(n),&
             LIS_FORC_Base_State(n,:),LIS_FORC_CAPE)
     enddo
