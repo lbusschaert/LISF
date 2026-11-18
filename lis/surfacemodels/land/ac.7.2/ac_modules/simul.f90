@@ -1,6 +1,9 @@
 module ac_simul
 
 use ac_global, only: ActiveCells, &
+                     SetKsPolH_out, &
+                     SetKsPolC_out, &
+                     SetKsAer_out, &
                      ac_zero_threshold, &
                      adjustedksstotoecsw, &
                      BMRange, &
@@ -45,6 +48,8 @@ use ac_global, only: ActiveCells, &
                      GetCompartment_theta, &
                      GetCompartment_Thickness, &
                      GetCompartment_WFactor, &
+                     GetCompartment_SinkMajor, &
+                     GetCompartment_SinkMinor, &
                      GetCrop, &
                      GetCrop, &
                      GetCrop_aCoeff, &
@@ -294,6 +299,8 @@ use ac_global, only: ActiveCells, &
                      SetCompartment_Salt, &
                      SetCompartment_theta, &
                      SetCompartment_WFactor, &
+                     SetCompartment_SinkMajor, &
+                     SetCompartment_SinkMinor, &
                      SetCrop_CCoAdjusted, &
                      SetCrop_CCxAdjusted, &
                      SetCrop_CCxWithered, &
@@ -585,6 +592,7 @@ subroutine DetermineBiomassAndYield(dayi, ETo, TminOnDay, TmaxOnDay, CO2i, &
     real(sp), intent(inout) :: CCw
     real(sp), intent(inout) :: Trw
     integer(int32), intent(inout) :: StressSFadjNEW
+    integer(int32), parameter :: SFadj_max = 99
     integer(int32), intent(inout) :: PreviousStressLevel
     logical, intent(inout) :: StoreAssimilates
     logical, intent(inout) :: MobilizeAssimilates
@@ -668,9 +676,9 @@ subroutine DetermineBiomassAndYield(dayi, ETo, TminOnDay, TmaxOnDay, CO2i, &
         WPunlim = WPi       ! no water stress, no fertiltiy stress
         if (GetSimulation_EffectStress_RedWP() > 0._sp) then ! Reductions are zero if no fertility stress
             ! water stress and fertility stress
-            ! LB 24 OCT 2026: avoid division by 0
+            ! LB 24 OCT 2025: avoid division by 0
             if (SumKcTopStress > epsilon(1.0_sp)) then
-                if ((SumKci/real(SumKcTopStress, sp)) < 1._sp) then
+                if ((SumKci/real(SumKcTopStress, sp)) < (1._sp-epsilon(0._sp))) then
                     if (ETo > 0._sp) then
                         SumKci = SumKci + Tact/ETo
                     end if
@@ -840,8 +848,10 @@ subroutine DetermineBiomassAndYield(dayi, ETo, TminOnDay, TmaxOnDay, CO2i, &
                     KsPolWS = KsAny(Wrel, croppol_temp, pLL, 0._sp)
                     ! 2.4c - Ks(pollination) cold stress
                     KsPolCS = KsTemperature((GetCrop_Tcold()-TempRange), real(GetCrop_Tcold(), kind=sp), TminOnDay)
+                    call SetKsPolC_out(KsPolCS)                    
                     ! 2.4d - Ks(pollination) heat stress
                     KsPolHS = KsTemperature((GetCrop_Theat()+TempRange), real(GetCrop_Theat(), kind=sp), TmaxOnDay)
+                    call SetKsPolH_out(KsPolHS)
                     ! 2.4e - Adjust alfa
                     KsPol = KsPolWS
                     if (KsPol > KsPolCS) then
@@ -984,12 +994,12 @@ subroutine DetermineBiomassAndYield(dayi, ETo, TminOnDay, TmaxOnDay, CO2i, &
             StressSFadjNEW = 0
         else
             if (BioAdj <= epsilon(1._sp)) then
-                StressSFadjNEW = 80
+                StressSFadjNEW = SFadj_max
             else
                 if ((Coeffb0 + Coeffb1*BioAdj + Coeffb2*BioAdj*BioAdj) < 0) then
                     StressSFadjNEW = GetManagement_FertilityStress()
-                elseif ((Coeffb0 + Coeffb1*BioAdj + Coeffb2*BioAdj*BioAdj) > 80) then
-                    StressSFadjNEW = 80
+                elseif ((Coeffb0 + Coeffb1*BioAdj + Coeffb2*BioAdj*BioAdj) > SFadj_max) then
+                    StressSFadjNEW = SFadj_max
                 else
                     StressSFadjNEW = roundc(Coeffb0 + Coeffb1*BioAdj + Coeffb2*BioAdj*BioAdj, &
                                             mold=1_int8)
@@ -1171,6 +1181,7 @@ subroutine calculate_transpiration(Tpot, Coeffb0Salt, Coeffb1Salt, Coeffb2Salt)
     real(sp) :: TpotMAX, RedFact, RedFactECsw
     real(sp) :: Wrel, WrelSalt, pStomatLLAct, crop_pActStom_tmp
     real(sp) :: CompiECe, CompiECsw, CompiECswFC
+    real(sp) :: TheSum, TheRatio, TheResidue
     logical :: SWCtopSoilConsidered_temp
     type(CompartmentIndividual), dimension(max_No_compartments) :: Comp_temp
     type(CompartmentIndividual) :: Compi_temp
@@ -1246,10 +1257,11 @@ subroutine calculate_transpiration(Tpot, Coeffb0Salt, Coeffb1Salt, Coeffb2Salt)
                                               GetRootZoneWC_Actual(), &
                                               real(GetCrop_AnaeroPoint(), kind=sp), &
                                               GetRootingDepth(), RedFact)
+            call SetKsAer_out(RedFact)
             TpotMAX = RedFact * TpotMax
         end if
 
-        ! 2. extraction of TpotMax out of the compartments
+        ! 2. extraction of TpotMAX out of the compartments
         ! 2.a initial settings
         Comp_temp = GetCompartment()
         call calculate_rootfraction_compartment(GetRootingDepth(), Comp_temp)
@@ -1257,6 +1269,7 @@ subroutine calculate_transpiration(Tpot, Coeffb0Salt, Coeffb1Salt, Coeffb2Salt)
         call SetCompartment(Comp_temp)
         compi = 0
         pre_layer = 0
+        TheSum = 0._sp
         loop: do
             compi = compi + 1
             layeri = GetCompartment_Layer(compi)
@@ -1312,22 +1325,65 @@ subroutine calculate_transpiration(Tpot, Coeffb0Salt, Coeffb1Salt, Coeffb2Salt)
                 call Correction_Anaeroby(Compi_temp, alfa)
                 call SetCompartment_i(compi, Compi_temp)
             end if
-            ! 2.c extract water
-            sinkMM = 1000._sp * (alfa * GetCompartment_WFactor(compi) * &
-                    GetCompartment_Smax(compi)) * GetCompartment_Thickness(compi)
-            WtoExtract = TpotMAX-GetTact()
-            if (WtoExtract < sinkMM) then
-                sinkMM = WtoExtract
+            ! 2.c determine maximum extration amount (mm) in current root zone
+            ! maximum possible (with current water stress) 
+            call SetCompartment_SinkMajor(compi, 1000 * (alfa * GetCompartment_WFactor(compi) * &
+                GetCompartment_Smax(compi)) * GetCompartment_Thickness(compi))
+            ! Sum of maximum possible (without any water stress)
+            if (GetCompartment_WFactor(compi) > 0.00001) then
+                TheSum = TheSum + 1000 * (GetCompartment_WFactor(compi) * GetCompartment_Smax(compi)) * &
+                         GetCompartment_Thickness(compi)
             end if
-            call SetCompartment_theta(compi, GetCompartment_theta(compi) &
-                 - sinkMM/(1000._sp*GetCompartment_Thickness(compi)* &
-                 (1._sp - GetSoilLayer_GravelVol(layeri)/100._sp)))
-            WtoExtract = WtoExtract - sinkMM
-            call SetTact(GetTact() + sinkMM)
-            if ((WtoExtract < epsilon(1._sp) .or. &
-                                    (compi == GetNrCompartments()))) exit loop
+
+            if (compi == GetNrCompartments()) exit loop
         end do loop
 
+        ! 2.d Determine required extraction considering root distribution
+        TheRatio = TpotMAX / TheSum
+
+        do compi = 1, GetNrcompartments()
+            if (GetCompartment_WFactor(compi) > 1.0E-5) then
+                call SetCompartment_SinkMinor(compi, TheRatio * 1000.0 * &
+                     GetCompartment_WFactor(compi) * GetCompartment_Smax(compi) * &
+                     GetCompartment_Thickness(compi))
+            else
+                call SetCompartment_SinkMinor(compi, 0._sp)
+            end if
+        end do
+
+        ! 2.e Extract water
+        TheResidue = 0.0
+        WtoExtract = TpotMAX
+
+        do compi = 1, GetNrcompartments()
+            if ((GetCompartment_SinkMinor(compi) > 1.0E-5) .and. (WtoExtract > 1.0E-5)) then
+                if (GetCompartment_SinkMinor(compi) < GetCompartment_SinkMajor(compi)) then
+                    if ((GetCompartment_SinkMinor(compi) + TheResidue) > GetCompartment_SinkMajor(compi)) then
+                        TheResidue = TheResidue - (GetCompartment_SinkMajor(compi) - GetCompartment_SinkMinor(compi))
+                        sinkMM = GetCompartment_SinkMajor(compi)
+                    else
+                        sinkMM = GetCompartment_SinkMinor(compi) + TheResidue
+                        TheResidue = 0.0
+                    end if
+                else
+                    sinkMM = GetCompartment_SinkMajor(compi)
+                    TheResidue = TheResidue + (GetCompartment_SinkMinor(compi) - GetCompartment_SinkMajor(compi))
+                end if
+
+                ! Extract water
+                WtoExtract = TpotMAX - GetTact()
+                if (WtoExtract < sinkMM) then
+                    sinkMM = WtoExtract
+                end if
+
+                call SetCompartment_theta(compi, GetCompartment_theta(compi) - &
+                     sinkMM / (1000._sp * GetCompartment_Thickness(compi) * &
+                     (1.0 - GetSoilLayer_GravelVol(layeri) / 100._sp)))
+
+                WtoExtract = WtoExtract - sinkMM
+                call SetTact(GetTact() + sinkMM)
+            end if
+        end do
 
         ! 3. add net irrigation water requirement
         if (GetIrriMode() == IrriMode_Inet) then
@@ -3486,42 +3542,6 @@ subroutine DetermineCCiGDD(CCxTotal, CCoTotal, &
             end if
 
             if (SumGDDadjCC < GetCrop_GDDaysToSenescence()) then ! mid-season
-                !     if (GetCrop_CCxAdjusted() > 0.97999_sp*CCxSF) then
-                !         call SetCCiActual(CanopyCoverNoStressSF(&
-                !                     (VirtualTimeCC+GetSimulation_DelayedDays()+1), &
-                !                     GetCrop_DaysToGermination(), &
-                !                     GetCrop_DaysToSenescence(), &
-                !                     GetCrop_DaysToHarvest(), &
-                !                     GetCrop_GDDaysToGermination(), &
-                !                     GetCrop_GDDaysToSenescence(), &
-                !                     GetCrop_GDDaysToHarvest(), &
-                !                     CCoTotal, CCxTotal, GetCrop_CGC(), &
-                !                     CDCTotal, GetCrop_GDDCGC(), &
-                !                     GDDCDCadjusted, SumGDDadjCC, &
-                !                     GetCrop_ModeCycle(), &
-                !                     GetSimulation_EffectStress_RedCGC(), &
-                !                     GetSimulation_EffectStress_RedCCX()))
-                !         call SetCrop_CCxAdjusted(GetCCiActual())
-                !     else
-                !         call SetCCiActual(CanopyCoverNoStressSF(&
-                !                     (VirtualTimeCC+GetSimulation_DelayedDays()+1), &
-                !                     GetCrop_DaysToGermination(), &
-                !                     GetCrop_DaysToSenescence(), &
-                !                     GetCrop_DaysToHarvest(), &
-                !                     GetCrop_GDDaysToGermination(), &
-                !                     GetCrop_GDDaysToSenescence(), &
-                !                     GetCrop_GDDaysToHarvest(), &
-                !                     CCoTotal, &
-                !                     (GetCrop_CCxAdjusted() &
-                !                         /(1._sp &
-                !                            - GetSimulation_EffectStress_RedCCx() &
-                !                                                        /100._sp)), &
-                !                     GetCrop_CGC(), CDCTotal, GetCrop_GDDCGC(), &
-                !                     GDDCDCadjusted, SumGDDadjCC, &
-                !                     GetCrop_ModeCycle(), &
-                !                     GetSimulation_EffectStress_RedCGC(), &
-                !                     GetSimulation_EffectStress_RedCCX()))
-                !     end if
                 call SetCCiActual(GetCrop_CCxAdjusted())
                 if (GetCCiActual() > CCxSFCD) then
                     call SetCCiActual(CCxSFCD)
@@ -3587,7 +3607,9 @@ subroutine DetermineCCiGDD(CCxTotal, CCoTotal, &
             ! 3. Canopy can no longer develop (Mid-season (from tFinalCCx)
             ! or Late season stage)
         end if
-
+        
+        ! Adjustment for plant recovery upon rewatering (dormant period) ONLY when crop has still the potential for vegetative
+        ! growth
         ! 4. Canopy senescence due to water stress ?
         if ((SumGDDadjCC < GetCrop_GDDaysToSenescence()) &
                             ! not yet late season stage
@@ -3868,6 +3890,11 @@ subroutine DetermineCCiGDD(CCxTotal, CCoTotal, &
 
         ! Only when SumGDDadj > GDDayi
         ! and CCx < CCiToFind
+        ! Guard against division by zero when CCx <= CCiToFind (LB 03/04/2026)
+        if (CCiToFind >= CCx) then
+            RequiredGDD = 0._sp
+            return
+        end if
         ! 1. GDDCGCx to reach CCiToFind on previous day (= SumGDDadj - GDDayi )
         if (CCiToFind <= CCx/2._sp) then
             GDDCGCx = (log(CCiToFind/CCo))/(SumGDDadjCC-GDDayi)
@@ -3980,6 +4007,10 @@ subroutine DetermineCCiGDD(CCxTotal, CCoTotal, &
                 GDDCDCadjusted = 0.0001_sp ! extreme small decline
                 StressSenescence = 0._sp
             end if
+        end if
+        ! Floor to avoid subsequent divisions by 0
+        if (GDDCDCadjusted < 0.0001_sp) then
+            GDDCDCadjusted = 0.0001_sp
         end if
     end subroutine DetermineGDDCDCadjustedWaterStress
 
@@ -4868,40 +4899,7 @@ subroutine DetermineCCi(CCxTotal, CCoTotal, StressLeaf, FracAssim, &
             end if
 
             if (VirtualTimeCC < GetCrop_DaysToSenescence()) then ! mid-season
-                !if (GetCrop_CCxAdjusted() > 0.97999_sp*CCxSF) then
-                !    call SetCCiActual(CanopyCoverNoStressSF(&
-                !            (VirtualTimeCC+GetSimulation_DelayedDays()+1), &
-                !            GetCrop_DaysToGermination(), &
-                !            GetCrop_DaysToSenescence(), &
-                !            GetCrop_DaysToHarvest(), &
-                !            GetCrop_GDDaysToGermination(), &
-                !            GetCrop_GDDaysToSenescence(), &
-                !            GetCrop_GDDaysToHarvest(), &
-                !            CCoTotal, CCxTotal, GetCrop_CGC(), &
-                !            CDCTotal, GetCrop_GDDCGC(), GDDCDCTotal, &
-                !            GetSimulation_SumGDD(), GetCrop_ModeCycle(), &
-                !            GetSimulation_EffectStress_RedCGC(), &
-                !            GetSimulation_EffectStress_RedCCX()))
-                !    call SetCrop_CCxAdjusted(GetCCiActual())
-                !else
-                !    call SetCCiActual(CanopyCoverNoStressSF(&
-                !            (VirtualTimeCC+GetSimulation_DelayedDays()+1), &
-                !            GetCrop_DaysToGermination(), &
-                !            GetCrop_DaysToSenescence(), &
-                !            GetCrop_DaysToHarvest(), &
-                !            GetCrop_GDDaysToGermination(), &
-                !            GetCrop_GDDaysToSenescence(), &
-                !            GetCrop_GDDaysToHarvest(), &
-                !            CCoTotal, &
-                !            (GetCrop_CCxAdjusted() &
-                !                /(1._sp - GetSimulation_EffectStress_RedCCx() &
-                !                                                  /100._sp)), &
-                !            GetCrop_CGC(), CDCTotal, GetCrop_GDDCGC(), &
-                !            GDDCDCTotal, GetSimulation_SumGDD(), &
-                !            GetCrop_ModeCycle(), &
-                !            GetSimulation_EffectStress_RedCGC(), &
-                !            GetSimulation_EffectStress_RedCCX()))
-                !end if
+                ! adjusted in 7.3 - 18 June 2025
                 call SetCCiActual(GetCrop_CCxAdjusted())
                 if (GetCCiActual() > CCxSFCD) then
                     call SetCCiActual(CCxSFCD)
@@ -4960,7 +4958,9 @@ subroutine DetermineCCi(CCxTotal, CCoTotal, StressLeaf, FracAssim, &
                 ! (Mid-season (from tFinalCCx) or Late season stage)
             end if
         end if
-
+        
+        ! Adjustment for plant recovery upon rewatering (dormant period) 
+        ! ONLY when crop has still the potential for vegetative growth
         ! 4. Canopy senescence due to water stress ?
         if ((VirtualTimeCC < GetCrop_DaysToSenescence()) &
                                 ! not yet late season stage

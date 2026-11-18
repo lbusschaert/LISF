@@ -5,11 +5,21 @@ use ac_climprocessing, only:    GetDecadeEToDataset, &
                                 GetMonthlyEToDataset, &
                                 GetMonthlyRainDataset
 use ac_global, only:    AdjustSizeCompartments, &
+                        SetKsPolH_out, &
+                        SetKsPolC_out, &
+                        SetKsAer_out, &
+                        AdjustClimRecordTo, &
                         ac_zero_threshold, &
+                        GetClimateFile, &
+                        GetClimFile, &
+                        GetClimRecord_NrObs, &
                         GetCrop_DaysToHIo, &
                         GetCrop_GDDaysToHIo, &
+                        GetCropFileSet, &
                         GetOut8Irri, &
+                        GetSimulation_Germinate, &
                         CompartmentIndividual, &
+                        CompleteCropDescription, &
                         datatype_daily, &
                         datatype_decadely, &
                         datatype_monthly, &
@@ -88,6 +98,7 @@ use ac_global, only:    AdjustSizeCompartments, &
                         GetEToRecord_DataType, &
                         GetEToRecord_FromDayNr, &
                         GetManagement_FertilityStress, &
+                        SetManagement_FertilityStress, &
                         GetGroundWaterFile, &
                         GetGroundWaterFileFull, &
                         GetInfiltrated, &
@@ -133,6 +144,7 @@ use ac_global, only:    AdjustSizeCompartments, &
                         GetSaltInfiltr, &
                         GetSimulation_FromDayNr, &
                         GetSimulation_IrriECw, &
+                        GetSimulParam_RootPercentZmin, &
                         GetSimulation_SalinityConsidered, &
                         GetSimulation_Storage_Btotal, &
                         GetSimulation_SumGDD, &
@@ -212,6 +224,14 @@ use ac_global, only:    AdjustSizeCompartments, &
                         GetSimulation_NrRuns, &
                         SetTmax, &
                         SetTmin, &
+                        SetCrop_DayN, &
+                        SetCrop_DaysToSenescence, &
+                        SetCrop_DaysToHarvest, &
+                        SetCrop_GDDaysToSenescence, &
+                        SetCrop_GDDaysToHarvest, &
+                        SetSimulation_ToDayNr, & 
+                        SetSimulParam_Tmin, &
+                        SetSimulParam_Tmax, &
                         SplitStringInThreeParams, &
                         SplitStringInTwoParams, &
                         subkind_Grain, &
@@ -232,6 +252,7 @@ use ac_global, only:    AdjustSizeCompartments, &
                         SetCrop_pSenAct, &
                         GetCrop_pSenescence, &
                         SetCrop_pLeafAct, &
+                        SetCrop_Day1, &
                         GetCrop_pLeafDefUL, &
                         CO2ForSimulationPeriod, &
                         GetCrop_ECemax, &
@@ -413,10 +434,14 @@ use ac_rootunit, only:  AdjustedRootingDepth
 use ac_simul,    only:  Budget_module, &
                         determinepotentialbiomass, &
                         determinebiomassandyield
-use ac_tempprocessing, only:    GetDecadeTemperatureDataSet, &
+use ac_tempprocessing, only:    AdjustCalendarCrop, &
+                                AdjustCropFileParameters, &
+                                GetDecadeTemperatureDataSet, &
                                 GetMonthlyTemperaturedataset, &
                                 GrowingDegreeDays, &
                                 LoadSimulationRunProject, &
+                                MaxAvailableGDD, &
+                                ResetCropDay1, &
                                 temperaturefilecoveringcropperiod, &
                                 GetTminDataSet, & 
                                 GetTmaxDataSet, &
@@ -561,12 +586,19 @@ integer(int32) :: IrriInterval
 integer(int32) :: Tadj, GDDTadj
 integer(int32) :: DayLastCut,NrCut,SumInterval
 integer(int32)  :: PreviousStressLevel, StressSFadjNEW
+integer(int32) :: RepeatToDay
 
 real(sp) :: Bin
 real(sp) :: Bout
 real(sp) :: GDDayi
 real(sp) :: CO2i
 real(sp) :: FracBiomassPotSF
+real(sp) :: BrelTarget = -1._sp
+    !! CROPWAVES: target relative biomass (0-1) passed from LIS (AC_Brel); -1 = not used
+logical :: BrelRegressionChecked = .false.
+logical :: BrelRegressionOn = .false.
+    !! CROPWAVES: map Brel to fertility stress via the calibrated stress-biomass relation
+    !! (switched on with environment variable AC_BREL_REGRESSION=1; off = original 100*(1-Brel))
 real(sp) :: SumETo,SumGDD, Ziprev,SumGDDPrev
 real(sp) :: CCxWitheredTpotNoS
 real(sp) :: Coeffb0,Coeffb1,Coeffb2
@@ -581,6 +613,8 @@ real(sp) :: WeedRCi, CCiActualWeedInfested, fWeedNoS, Zeval
 real(sp) :: BprevSum, YprevSum, SumGDDcuts, HItimesBEF
 real(sp) :: ScorAT1, ScorAT2, HItimesAT1, HItimesAT2, HItimesAT
 real(sp) :: alfaHI, alfaHIAdj
+real(sp) :: tDaysZmin ! time to reach Zmin (Days)
+real(sp) :: tGDDZmin ! time to reach Zmin (GDDays)
 
 !! DelayedGermination
 integer(int32) :: NextSimFromDayNr !! the Simulation.FromDayNr for next run if delayed germination and KeepSWC
@@ -2229,6 +2263,18 @@ subroutine SetDayNri(DayNri_in)
 end subroutine SetDayNri
 
 
+integer(int32) function GetRepeatToDay()
+
+    GetRepeatToDay = RepeatToDay
+end function GetRepeatToDay
+
+
+subroutine SetRepeatToDay(RepeatToDay_in)
+    integer(int32), intent(in) :: RepeatToDay_in
+
+    RepeatToDay = RepeatToDay_in
+end subroutine SetRepeatToDay
+
 ! EToDataSet
 
 function GetEToDataSet() result(EToDataSet_out)
@@ -3140,6 +3186,36 @@ subroutine SetalfaHIAdj(alfaHIAdj_in)
 end subroutine SetalfaHIAdj
 
 
+real(sp) function GettDaysZmin()
+    !! Getter for the "tDaysZmin" global variable.
+
+    GettDaysZmin = tDaysZmin
+end function GettDaysZmin
+
+
+subroutine SettDaysZmin(tDaysZmin_in)
+    !! Setter for the "tDaysZmin" global variable.
+    real(sp), intent(in) :: tDaysZmin_in
+
+    tDaysZmin = tDaysZmin_in
+end subroutine SettDaysZmin
+
+
+real(sp) function GettGDDZmin()
+    !! Getter for the "tGDDZmin" global variable.
+
+    GettGDDZmin = tGDDZmin
+end function GettGDDZmin
+
+
+subroutine SettGDDZmin(tGDDZmin_in)
+    !! Setter for the "tGDDZmin" global variable.
+    real(sp), intent(in) :: tGDDZmin_in
+
+    tGDDZmin = tGDDZmin_in
+end subroutine SettGDDZmin
+
+
 real(sp) function GetPreviousSumETo()
     !! Getter for the "PreviousSumETo" global variable.
 
@@ -3885,8 +3961,10 @@ subroutine RelationshipsForFertilityAndSaltStress()
     real(sp) :: Coeffb1Salt_temp
     real(sp) :: Coeffb2Salt_temp
     real(sp) :: X10, X20, X30, X40, X50, X60, X70, X80, X90
+    real(sp) :: BM80_temp, BM90_temp, BM100_temp
     integer(int8) :: BioTop, BioLow
     real(sp) :: StrTop, StrLow
+    real(sp) :: BrelPct, StrBrel
 
     ! 1. Soil fertility
     call SetFracBiomassPotSF(1._sp)
@@ -3921,9 +3999,10 @@ subroutine RelationshipsForFertilityAndSaltStress()
                                   GetCrop_Day1(), GetCrop_DeterminancyLinked(), &
                                   GetCrop_StressResponse(),GetCrop_subkind(), &
                                   GetCrop_ModeCycle(), Coeffb0_temp, Coeffb1_temp, &
-                                  Coeffb2_temp, X10, X20, X30, X40, X50, X60, X70, &
+                                  Coeffb2_temp, X10, X20, X30, X40, X50, X60, X70, BM80_temp, BM90_temp, BM100_temp, &
                                   GetCrop_GDDaysToFlowering(), GetCrop_GDDLengthFlowering(), &
                                   GetCrop_GDDaysToHIo(), GetCrop_Planting(), GetCrop_DaysToHIo())
+
         call SetCoeffb0(Coeffb0_temp)
         call SetCoeffb1(Coeffb1_temp)
         call SetCoeffb2(Coeffb2_temp)
@@ -3931,6 +4010,20 @@ subroutine RelationshipsForFertilityAndSaltStress()
         call SetCoeffb0(real(undef_int, kind=sp))
         call SetCoeffb1(real(undef_int, kind=sp))
         call SetCoeffb2(real(undef_int, kind=sp))
+    end if
+
+    ! 1.a' CROPWAVES: fertility stress from the Brel target via the relation just fitted
+    !      S = b0 + b1*B + b2*B**2 (B in %), the same relation that 1.b inverts, so that
+    !      FracBiomassPotSF = Brel instead of FracBiomassPotSF = f(100*(1-Brel))
+    if ((BrelTarget >= 0._sp) .and. GetCrop_StressResponse_Calibrated()) then
+        BrelPct = 100._sp * min(1._sp, BrelTarget)
+        if (BrelPct >= 99.5_sp) then
+            StrBrel = 0._sp
+        else
+            StrBrel = GetCoeffb0() + GetCoeffb1()*BrelPct + GetCoeffb2()*BrelPct*BrelPct
+        end if
+        StrBrel = max(0._sp, min(100._sp, StrBrel))
+        call SetManagement_FertilityStress(roundc(StrBrel, mold=1_int32))
     end if
 
     ! 1.b Soil fertility : FracBiomassPotSF
@@ -4339,19 +4432,6 @@ subroutine FinalizeRun2(NrRun, TheProjectType)
     end subroutine CloseEvalDataPerformEvaluation
 
 
-    subroutine CloseClimateFiles()
-        if (GetEToFile() /= '(None)') then
-            call fEToSIM_close()
-        end if
-        if (GetRainFile() /= '(None)') then
-            call fRainSIM_close()
-        end if
-        if (GetTemperatureFile() /= '(None)') then
-            call fTempSIM_close()
-        end if
-    end subroutine CloseClimateFiles
-
-
     subroutine CloseIrrigationFile()
         if ((GetIrriMode() == IrriMode_Manual) .or. (GetIrriMode() == IrriMode_Generate)) then
             call fIrri_close()
@@ -4365,6 +4445,19 @@ subroutine FinalizeRun2(NrRun, TheProjectType)
         end if
     end subroutine CloseManagementFile
 end subroutine FinalizeRun2
+
+
+subroutine CloseClimateFiles()
+    if (GetEToFile() /= '(None)') then
+        call fEToSIM_close()
+    end if
+    if (GetRainFile() /= '(None)') then
+        call fRainSIM_close()
+    end if
+    if (GetTemperatureFile() /= '(None)') then
+        call fTempSIM_close()
+    end if
+end subroutine CloseClimateFiles
 
 
 subroutine OpenIrrigationFile()
@@ -4851,18 +4944,24 @@ subroutine InitializeSimulationRunPart1()
     end if
 
     ! Maximum sum Kc (for reduction WP in season if soil fertility stress)
-    call SetSumKcTop(SeasonalSumOfKcPot(GetCrop_DaysToCCini(), &
-            GetCrop_GDDaysToCCini(), GetCrop_DaysToGermination(), &
-            GetCrop_DaysToFullCanopy(), GetCrop_DaysToSenescence(), &
-            GetCrop_DaysToHarvest(), GetCrop_GDDaysToGermination(), &
-            GetCrop_GDDaysToFullCanopy(), GetCrop_GDDaysToSenescence(), &
-            GetCrop_GDDaysToHarvest(), GetCrop_CCo(), GetCrop_CCx(), &
-            GetCrop_CGC(), GetCrop_GDDCGC(), GetCrop_CDC(), GetCrop_GDDCDC(), &
-            GetCrop_KcTop(), GetCrop_KcDecline(), real(GetCrop_CCEffectEvapLate(),kind=sp), &
-            GetCrop_Tbase(), GetCrop_Tupper(), GetSimulParam_Tmin(), &
-            GetSimulParam_Tmax(), GetCrop_GDtranspLow(), GetCO2i(), &
-            GetCrop_ModeCycle(), .true.))
-    call SetSumKcTopStress( GetSumKcTop() * GetFracBiomassPotSF())
+    if ((GetCrop_StressResponse_Calibrated() .eqv. .true.) .and. & 
+        (GetManagement_FertilityStress() > 0_int32)) then
+        call SetSumKcTop(SeasonalSumOfKcPot(GetCrop_DaysToCCini(), &
+                GetCrop_GDDaysToCCini(), GetCrop_DaysToGermination(), &
+                GetCrop_DaysToFullCanopy(), GetCrop_DaysToSenescence(), &
+                GetCrop_DaysToHarvest(), GetCrop_GDDaysToGermination(), &
+                GetCrop_GDDaysToFullCanopy(), GetCrop_GDDaysToSenescence(), &
+                GetCrop_GDDaysToHarvest(), GetCrop_CCo(), GetCrop_CCx(), &
+                GetCrop_CGC(), GetCrop_GDDCGC(), GetCrop_CDC(), GetCrop_GDDCDC(), &
+                GetCrop_KcTop(), GetCrop_KcDecline(), real(GetCrop_CCEffectEvapLate(),kind=sp), &
+                GetCrop_Tbase(), GetCrop_Tupper(), GetSimulParam_Tmin(), &
+                GetSimulParam_Tmax(), GetCrop_GDtranspLow(), GetCO2i(), &
+                GetCrop_ModeCycle(), .true.))
+        call SetSumKcTopStress( GetSumKcTop() * GetFracBiomassPotSF())
+    else
+        call SetSumKcTop(real(undef_int, kind=sp))
+        call SetSumKcTopStress(real(undef_int, kind=sp))
+    endif
     call SetSumKci(0._sp)
 
     ! 7. weed infestation and self-thinning of herbaceous perennial forage crops
@@ -5292,6 +5391,11 @@ subroutine InitializeSimulationRunPart2()
               GetCrop_RootShape(),&
               GetCrop_ModeCycle()))
     end if
+    ! 16.3 Time to reach Zmin
+    call CalculateTimeToReachZmin(GetCrop_RootMin(),GetCrop_RootMax(),GetCrop_RootShape(), &
+       GetCrop_DaysToGermination(),GetCrop_DaysToMaxRooting(), &
+       GetCrop_GDDaysToGermination(),GetCrop_GDDaysToMaxRooting(), &
+       GetCrop_ModeCycle(),tDaysZmin,tGDDZmin)
 
     ! 17. Multiple cuttings
     call SetNrCut(0)
@@ -6473,6 +6577,116 @@ subroutine GetPotValSF(DAP, SumGDDAdjCC, PotValSF)
     PotValSF = 100._sp * (1._sp/GetCCxCropWeedsNoSFstress()) * PotValSF
 end subroutine GetPotValSF
 
+
+subroutine CalculateTimeToReachZmin(ZMin, ZMax, RootShape, L0, LZmax, GGDL0, GDDLZmax, &
+                              TheModeCycle, tDaysZmin, tGDDZmin)
+    real(sp), intent(in) :: ZMin
+    real(sp), intent(in) :: ZMax
+    integer(int8), intent(in) :: RootShape
+    integer(int32), intent(in) :: L0
+    integer(int32), intent(in) :: LZmax
+    integer(int32), intent(in) :: GGDL0
+    integer(int32), intent(in) :: GDDLZmax
+    integer(intEnum), intent(in) :: TheModeCycle
+    real(sp), intent(inout) :: tDaysZmin
+    real(sp), intent(inout) :: tGDDZmin
+
+    real(sp) :: Zini, Zfunction
+
+    tDaysZmin = real(L0, kind=sp)
+    tGDDZmin  = real(GGDL0, kind=sp)
+
+    if ((GetSimulParam_RootPercentZmin() < 100) .and. (ZMin < ZMax)) then
+        Zini = ZMin * (real(GetSimulParam_RootPercentZmin(), kind=sp)/100._sp)
+
+        Zfunction = exp( (real(RootShape, kind=sp)/10._sp) * &
+                         log( (ZMin - Zini) / (ZMax - Zini) ) )
+
+        select case (TheModeCycle)
+        case (modeCycle_GDDays)
+            if (GDDLZmax > (GGDL0/2._sp)) then
+                tGDDZmin = Zfunction * real((GDDLZmax - (GGDL0/2._sp)), kind=sp) + &
+                          real((GGDL0/2._sp), kind=sp)
+            end if
+        case default
+            if (LZmax > (L0/2._sp)) then
+                tDaysZmin = Zfunction * real((LZmax - (L0/2._sp)), kind=sp) + &
+                           real((L0/2._sp), kind=sp)
+            end if
+        end select
+    end if
+end subroutine CalculateTimeToReachZmin
+
+
+subroutine CalculateRootingDepth(tDaysZmin, tGDDZmin, ZiPrev, GDDayi, RootingDepth)
+    real(sp), intent(in) :: tDaysZmin
+    real(sp), intent(in) :: tGDDZmin
+    real(sp), intent(in) :: ZiPrev
+    real(sp), intent(in) :: GDDayi
+    real(sp), intent(inout) :: RootingDepth
+
+    real(sp) :: tCalDayReal, tCalGDD, CalSumGDDPrev
+    real(sp) :: Zini, Zfunction
+    integer(int32) :: tCalDay
+    integer(int32) :: tCalDayNow
+
+    ! initialize
+    tCalDayNow = GetDayNri() - GetCrop_Day1() + 1            ! actual time (calendar day)
+    tCalDay    = tCalDayNow
+    tCalGDD    = GetSimulation_SumGDD()                      ! actual time (sum of GDD)
+    CalSumGDDPrev = GetSumGDDPrev()                          ! sum of GDD at previous day
+
+    ! Adjust time after planting (tCalDay OR tCalGDD) to simulate root zone expansion
+    Zini = GetCrop_RootMin() * (real(GetSimulParam_RootPercentZmin(), kind=sp)/100._sp)
+
+    if ((GetCrop_RootMin() < GetCrop_RootMax()) .and. (ZiPrev > Zini)) then
+        ! valid for calendar and GDD time
+        Zfunction = exp( (real(GetCrop_RootShape(), kind=sp)/10._sp) * &
+                         log( (ZiPrev - Zini) / (GetCrop_RootMax() - Zini) ) )
+
+        select case (GetCrop_ModeCycle())
+        case (modeCycle_GDDays)
+            ! growing degree days
+            if (GetSimulation_SumGDD() > tGDDZmin) then
+                ! root zone expansion can exceed Zmin
+                ! time to simulate root zone expansion is given by Zr of previous day (ZiPrev)
+                CalSumGDDPrev = Zfunction * &
+                    real((GetCrop_GDDaysToMaxRooting() - (GetCrop_GDDaysToGermination()/2._sp)), kind=sp) + &
+                    real((GetCrop_GDDaysToGermination()/2._sp), kind=sp)
+
+                tCalGDD = CalSumGDDPrev + GDDayi   ! add GDD of today to get adjusted sum GDD
+                if (tCalGDD > GetSimulation_SumGDD()) then
+                    tCalGDD = GetSimulation_SumGDD()
+                end if
+            end if
+
+        case default
+            ! calendar days
+            if (real(tCalDayNow, kind=sp) > tDaysZmin) then
+                ! root zone expansion can exceed Zmin
+                ! time to simulate root zone expansion is given by Zr of previous day (ZiPrev)
+                tCalDayReal = Zfunction * &
+                    real((GetCrop_DaysToMaxRooting() - (GetCrop_DaysToGermination()/2._sp)), kind=sp) + &
+                    real((GetCrop_DaysToGermination()/2._sp), kind=sp)
+
+                tCalDay = roundc(tCalDayReal, mold=1_int32) + 1  ! integer value + 1 day
+                if (tCalDay > tCalDayNow) tCalDay = tCalDayNow
+            end if
+        end select
+    end if
+    ! calculate root zone expansion with time after planting given by Zr of previous day (ZiPrev)
+    RootingDepth = AdjustedRootingDepth( &
+        GetPlotVarCrop_ActVal(), GetPlotVarCrop_PotVal(), GetTpot(), GetTact(), GetStressLeaf(), &
+        GetStressSenescence(), tCalDay, GetCrop_DaysToGermination(), GetCrop_DaysToMaxRooting(), GetCrop_DaysToHarvest(), &
+        GetCrop_GDDaysToGermination(), GetCrop_GDDaysToMaxRooting(), GetCrop_GDDaysToHarvest(), &
+        CalSumGDDPrev, tCalGDD, &
+        GetCrop_RootMin(), GetCrop_RootMax(), ZiPrev, GetCrop_RootShape(), &
+        GetCrop_ModeCycle() )
+
+    if (RootingDepth < ZiPrev) RootingDepth = ZiPrev
+end subroutine CalculateRootingDepth
+
+
 !! ===END Subroutines and functions for AdvanceOneTimeStep ===
 
 
@@ -6568,7 +6782,7 @@ subroutine WriteEvaluationData(DAP)
 end subroutine WriteEvaluationData
 
 
-subroutine InitializeRunPart1(NrRun, TheProjectType,variable_CCx,CCx_config,CCx_range,ens_n_local,nensem)
+subroutine InitializeRunPart1(NrRun, TheProjectType,variable_CCx,CCx_config,CCx_range,ens_n_local,nensem,Brel_local)
     !! Part1 (before reading the climate) of the run initialization
     !! Loads the run input from the project file
     !! Initializes parameters and states
@@ -6580,11 +6794,14 @@ subroutine InitializeRunPart1(NrRun, TheProjectType,variable_CCx,CCx_config,CCx_
     real, intent(in), optional    :: CCx_range
     integer, intent(in), optional :: ens_n_local
     integer, intent(in), optional :: nensem
+    real, intent(in), optional    :: Brel_local
 
     real                          :: CCx_temp
     logical                       :: CCx_pert_flag
     real                          :: GDD_endgrowth_temp
     real                          :: CCi_final_temp
+    integer(int32)                :: FertStress_local
+    character(len=8)              :: EnvVal
     type(rep_sum) :: SumWaBal_temp, PreviousSum_temp
 
     if (TheProjectType == typeproject_typenone) then
@@ -6593,6 +6810,24 @@ subroutine InitializeRunPart1(NrRun, TheProjectType,variable_CCx,CCx_config,CCx_
     end if
 
     call LoadSimulationRunProject(int(NrRun, kind=int32))
+
+    if (.not. BrelRegressionChecked) then
+        call get_environment_variable('AC_BREL_REGRESSION', EnvVal)
+        BrelRegressionOn = (trim(EnvVal) == '1')
+        BrelRegressionChecked = .true.
+        write(*,*) 'CROPWAVES: AC_BREL_REGRESSION on = ', BrelRegressionOn
+    end if
+    BrelTarget = -1._sp
+    if (present(Brel_local)) then
+        FertStress_local = roundc(100._sp * (1._sp - Brel_local), mold=1_int32)
+        if (FertStress_local < 0_int32) then
+            FertStress_local = 0_int32
+        elseif (FertStress_local > 100_int32) then
+            FertStress_local = 100_int32
+        endif
+        call SetManagement_FertilityStress(FertStress_local)
+        if (BrelRegressionOn) BrelTarget = real(Brel_local, kind=sp)
+    endif
 
     ! Variable CCx ! needed for perturbation of CCx
     ! NL and LB July 2025
@@ -6633,6 +6868,7 @@ subroutine InitializeRunPart1(NrRun, TheProjectType,variable_CCx,CCx_config,CCx_
     call ResetPreviousSum(PreviousSum_temp)
     call SetPreviousSum(PreviousSum_temp)
     call InitializeSimulationRunPart1()
+
 
     contains
 
@@ -6796,7 +7032,13 @@ subroutine AdvanceOneTimeStep(WPi, HarvestNow)
                 ScorAT1_temp, ScorAT2_temp, HItimesAT1_temp, &
                 HItimesAT2_temp, HItimesAT_temp, alfaHI_temp, &
                 alfaHIAdj_temp, TESTVAL
+    real(sp) :: RootingDepth_temp
     logical :: WaterTableInProfile_temp, NoMoreCrop_temp
+
+    ! reset daily LIS output stress diagnostics (1 = no stress)
+    call SetKsPolH_out(1._sp)
+    call SetKsPolC_out(1._sp)
+    call SetKsAer_out(1._sp)
 
     ! 1. Get ETo
     if (GetEToFile() == '(None)') then
@@ -6959,18 +7201,9 @@ subroutine AdvanceOneTimeStep(WPi, HarvestNow)
         if (((GetDayNri()-GetSimulation_DelayedDays()) >= GetCrop_Day1()) .and. &
             ((GetDayNri()-GetSimulation_DelayedDays()) <= GetCrop_DayN())) then
             ! rooting depth at DAP (at Crop.Day1, DAP = 1)
-            call SetRootingDepth(AdjustedRootingDepth(GetPlotVarCrop_ActVal(), &
-                   GetPlotVarCrop_PotVal(), GetTpot(), GetTact(), &
-                   GetStressLeaf(), GetStressSenescence(), &
-                   (GetDayNri()-GetCrop_Day1()+1), &
-                   GetCrop_DaysToGermination(), &
-                   GetCrop_DaysToMaxRooting(), GetCrop_DaysToHarvest(), &
-                   GetCrop_GDDaysToGermination(), &
-                   GetCrop_GDDaysToMaxRooting(), &
-                   GetCrop_GDDaysToHarvest(), GetSumGDDPrev(), &
-                   (GetSimulation_SumGDD()), GetCrop_RootMin(), &
-                   GetCrop_RootMax(), GetZiprev(), GetCrop_RootShape(), &
-                   GetCrop_ModeCycle()))
+            call CalculateRootingDepth(tDaysZmin,tGDDZmin,&
+              GetZiPrev(),GetGDDayi(),RootingDepth_temp)
+            call SetRootingDepth(RootingDepth_temp)
             call SetZiprev(GetRootingDepth())
             ! IN CASE rootzone drops below groundwate table
             if ((GetZiAqua() >= 0._sp) .and. (GetRootingDepth() > &
@@ -6981,7 +7214,13 @@ subroutine AdvanceOneTimeStep(WPi, HarvestNow)
                 end if
              end if
         else
-           call SetRootingDepth(0._sp)
+           ! In GDD mode, SumGDD needs to be higher than GDDaysToHarvest to prevent reset to zero before harvest
+            if ((GetCrop_ModeCycle() == modeCycle_GDDays) .and. &
+                (GetSimulation_SumGDD() <= 0.0)) then
+                call SetRootingDepth(0._sp)
+            else
+                call SetRootingDepth(GetZiprev())
+            end if
         end if
     else
         call SetRootingDepth(GetZiprev())
@@ -7334,6 +7573,12 @@ subroutine AdvanceOneTimeStep(WPi, HarvestNow)
         call GetPotValSF((VirtualTimeCC+GetSimulation_DelayedDays() + 1), &
                SumGDDAdjCC, PotValSF)
     end if
+    ! Adjust crop cycle and simulation period to delayed days after germination
+    if ((GetSimulation_DelayedDays() > 0) .and. (GetSimulation_Germinate() .eqv. .true.)) then
+        call ResetCropAndSimulationPeriod(GetDayNri());
+        call SetRepeatToDay(GetSimulation_ToDayNr());
+    end if
+
     ! 14.d Print ---------------------------------------
     if (GetOutputAggregate() > 0) then
         call CheckForPrint(GetTheProjectFile())
@@ -7859,7 +8104,6 @@ end subroutine WriteIrrInfo
 
 subroutine FileManagement()
 
-    integer(int32) :: RepeatToDay
     real(sp) :: WPi
     logical :: HarvestNow
 
@@ -7883,6 +8127,7 @@ subroutine RunSimulation(TheProjectFile_, TheProjectType)
     integer(int8) :: NrRun
     integer(int32) :: NrRuns
 
+    call SetNextSimFromDayNr(undef_int)
     call InitializeSimulation(TheProjectFile_, TheProjectType)
 
     select case (TheProjectType)
@@ -7905,5 +8150,106 @@ subroutine RunSimulation(TheProjectFile_, TheProjectType)
 end subroutine RunSimulation
 
 
+subroutine ResetCropAndSimulationPeriod(NewCropDay1)
+    integer(int32), intent(in) :: NewCropDay1
+
+    integer(int32) :: ResettedCropDay1
+    real(sp)       :: GDDAvailable
+    integer(int32) :: LseasonDays
+    integer(int32) :: Crop_DaysToSenescence_temp, Crop_DaysToHarvest_temp
+    integer(int32) :: Crop_GDDaysToSenescence_temp, Crop_GDDaysToHarvest_temp
+    integer(int32) :: FertStress
+    integer(int8)  :: RedCGC_temp, RedCCX_temp
+    integer(int32) :: Crop_DaysToFullCanopySF_temp
+    integer(int32) :: FromDayNr_temp
+    real(sp)       :: TDayMin_temp
+    real(sp)       :: TDayMax_temp
+
+    ! 1. Reset Day1 of Crop cycle
+    call SetCrop_Day1(NewCropDay1)
+    ! 2. Adjust crop calendar
+    if (GetCrop_subkind() == subkind_Forage) then
+        LseasonDays = GetCrop_DayN() - GetCrop_Day1() + 1
+        Crop_DaysToSenescence_temp = GetCrop_DaysToSenescence()
+        Crop_DaysToHarvest_temp = GetCrop_DaysToHarvest()
+        Crop_GDDaysToSenescence_temp = GetCrop_GDDaysToSenescence()
+        Crop_GDDaysToHarvest_temp = GetCrop_GDDaysToHarvest()
+        call AdjustCropFileParameters(GetCropFileSet(),&
+              LseasonDays, GetCrop_Day1(), &
+              GetCrop_ModeCycle(), GetCrop_Tbase(), GetCrop_Tupper(),&
+              Crop_DaysToSenescence_temp, Crop_DaysToHarvest_temp,&
+              Crop_GDDaysToSenescence_temp, Crop_GDDaysToHarvest_temp)
+        call SetCrop_DaysToSenescence(Crop_DaysToSenescence_temp)
+        call SetCrop_DaysToHarvest(Crop_DaysToHarvest_temp)
+        call SetCrop_GDDaysToSenescence(Crop_GDDaysToSenescence_temp)
+        call SetCrop_GDDaysToHarvest(Crop_GDDaysToHarvest_temp)
+        call CompleteCropDescription()
+    else
+        ! 2. Adjust crop calendar (in days) to thermal regime when running in GDDays
+        if ((GetCrop_ModeCycle() == modeCycle_GDDays) .and. (GetClimateFile() /= '(None)')) then
+            ! GDDays 1.1 Check available GDDays
+            ResettedCropDay1 = ResetCropDay1(NewCropDay1, (.false.))
+            TDayMin_temp = GetSimulParam_Tmin()
+            TDayMax_temp = GetSimulParam_Tmax()
+            GDDAvailable = MaxAvailableGDD(ResettedCropDay1, GetCrop_Tbase(), GetCrop_Tupper(), TDayMin_temp, &
+                           TDayMax_temp)
+            call SetSimulParam_Tmin(TDayMin_temp)
+            call SetSimulParam_Tmax(TDayMax_temp)
+            ! GDDays 1.2. Adjust crop calendar to thermal regime if sufficient GDDays
+            if (GDDAvailable >= GetCrop_GDDaysToHarvest()) then
+                call AdjustCalendarCrop(GetCrop_Day1())
+            end if
+        end if
+    end if
+    ! 3. Reset DayN of Crop
+    call SetCrop_DayN(GetCrop_Day1() + GetCrop_DaysToHarvest() - 1)
+    ! 4. Adjust end of Simulation period
+    if (GetTemperatureFile() /= '(External)') then
+        if (GetCrop_DayN() > GetSimulation_ToDayNr()) then
+            call SetSimulation_ToDayNr(GetCrop_DayN())
+            ! adjusting ClimRecord.'TO' for undefined year with 365 days
+            if ((GetClimFile() /= '(None)') .and. & 
+                (GetClimRecord_FromY() == 1901) .and. (GetClimRecord_NrObs() == 365)) then
+                call AdjustClimRecordTo(GetCrop_DayN())
+            end if
+            call SetNextSimFromDayNr(GetCrop_DayN() + 1) ! The Simulation.FromDayNr for next run if KeepSWC
+        else
+            call SetNextSimFromDayNr(undef_int)
+        end if
+    end if
+    ! 5. reset canopy development to soil fertility
+    FertStress = GetManagement_FertilityStress()
+    RedCGC_temp = GetSimulation_EffectStress_RedCGC()
+    RedCCX_temp = GetSimulation_EffectStress_RedCCX()
+    Crop_DaysToFullCanopySF_temp = GetCrop_DaysToFullCanopySF()
+    call TimeToMaxCanopySF(GetCrop_CCo(), GetCrop_CGC(), GetCrop_CCx(), &
+           GetCrop_DaysToGermination(), GetCrop_DaysToFullCanopy(), &
+           GetCrop_DaysToSenescence(), GetCrop_DaysToFlowering(), &
+           GetCrop_LengthFlowering(), GetCrop_DeterminancyLinked(), &
+           Crop_DaysToFullCanopySF_temp, RedCGC_temp, RedCCX_temp, FertStress)
+    call SetCrop_DaysToFullCanopySF(Crop_DaysToFullCanopySF_temp)
+    call SetManagement_FertilityStress(FertStress)
+    call SetSimulation_EffectStress_RedCGC(RedCGC_temp)
+    call SetSimulation_EffectStress_RedCCX(RedCCX_temp)
+    ! 6. Renew Tcrop.SIM (Temperature file covering crop cycle, used for display crop development in environment)
+    if ((GetTemperatureFile() /= '(None)') .and. (GetTemperatureFile() /= '(External)')) then
+        call TemperatureFileCoveringCropPeriod(GetCrop_Day1(), GetCrop_DayN())
+    end if
+    ! 7. Renew daily climate files (EToData.SIM; RainData.SIM and TempData.SIM) if required
+    if ((GetNextSimFromDayNr() /= undef_int) .and. (GetTemperatureFile() /= '(External)')) then
+        ! If Simulation period was adjusted as well
+        ! rewrite ETo, Rain and Temperture file for the whole simulation period
+        ! Close files
+        call CloseClimateFiles()
+        ! Create files
+        call CreateDailyClimFiles(GetSimulation_FromDayNr(), &
+               GetSimulation_ToDayNr())
+        ! Open files and Find current day
+        call OpenClimFilesAndGetDataFirstDay(GetCrop_Day1())
+    end if
+    ! 8. reset delayed days
+    call SetSimulation_DelayedDays(0)
+    ! ResetCropAndSimulationPeriod
+end subroutine ResetCropAndSimulationPeriod
 
 end module ac_run

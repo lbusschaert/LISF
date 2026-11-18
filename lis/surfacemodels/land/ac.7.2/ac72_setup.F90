@@ -214,7 +214,10 @@ subroutine AC72_setup()
        SetCrop_GDDaysToGermination,&
        SetCrop_GDDaysToHarvest,&
        SetCrop_GDDaysToMaxRooting,&
+       SetCrop_GDDaysToFlowering,&
+       SetCrop_GDDaysToHIo,&        
        SetCrop_GDDaysToSenescence,&
+       SetCrop_GDDLengthFlowering,&
        SetCrop_GDDCGC,&
        SetCrop_GDDCDC,&
        SetInfiltrated,&
@@ -352,6 +355,8 @@ subroutine AC72_setup()
        fIrri_close,&
        GetalfaHI,&
        GetalfaHIAdj,&
+       GettDaysZmin,&
+       GettGDDZmin,&
        GetBin,&
        GetBout,&
        GetBprevSum,&
@@ -441,6 +446,8 @@ subroutine AC72_setup()
        ReadClimateNextDay,&
        SetalfaHI,&
        SetalfaHIAdj,&
+       SettDaysZmin,&
+       SettGDDZmin,&
        SetBin,&
        SetBout,&
        SetBprevSum,&
@@ -544,7 +551,7 @@ subroutine AC72_setup()
 
   use AC72_lsmMod
   use ac72_prep_f,    only: ac72_read_Trecord, ac72_search_start_Temp, &
-                            ac72_search_start_Rainfall
+                            ac72_search_start_Rainfall, ac72_search_start_TempBelow
 
   use LIS_constantsMod, only: LIS_CONST_TKFRZ
   use LIS_coreMod,   only: LIS_rc, LIS_surface, LIS_domain
@@ -587,7 +594,7 @@ subroutine AC72_setup()
   integer           :: REW, descr
   integer           :: time1julhours, timerefjulhours
   integer           :: time1days, time2days
-  integer           :: start_day_t, start_day_p
+  integer           :: start_day_t, start_day_p, start_day_tb
 
   integer           :: ierr
 
@@ -658,6 +665,30 @@ subroutine AC72_setup()
         enddo
      endif
 
+     ! Read spatially varying Brel (relative biomass; Brel = 1 - SF), used to
+     ! set the applied soil fertility stress per tile in InitializeRunPart1.
+     ! Every active AC72 tile must have a valid Brel: masking the domain so that
+     ! AC72 is only active where Brel exists is done in preprocessing (like masking out deficient GDD).
+     if (AC72_struc(n)%use_brel) then
+        write(LIS_logunit,*) "AC72: reading parameter Brel from ", trim(LIS_rc%paramfile(n))
+        call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_brel), placeholder)
+        do t = 1, LIS_rc%npatch(n, mtype)
+           col = LIS_surface(n, mtype)%tile(t)%col
+           row = LIS_surface(n, mtype)%tile(t)%row
+           AC72_struc(n)%ac72(t)%Brel = placeholder(col, row)
+           if (AC72_struc(n)%ac72(t)%Brel == LIS_rc%udef) then
+              write(LIS_logunit,*) "[ERR] AC72: Brel is undefined at active tile ",&
+                   t, " (col=", col, ", row=", row, ")"
+              write(LIS_logunit,*) "[ERR] Mask the domain so AC72 is only active where Brel is valid."
+              call LIS_endrun
+           endif
+        enddo
+     else
+        do t = 1, LIS_rc%npatch(n, mtype)
+           AC72_struc(n)%ac72(t)%Brel = LIS_rc%udef
+        enddo
+     endif
+
      ! Read and correct climatology
      ! Tmin and Tmax are computed directly from the forcing input files
      if (trim(LIS_rc%metforc_blend_alg).ne."overlay") then
@@ -700,7 +731,10 @@ subroutine AC72_setup()
               write(LIS_logunit,*) "[ERR] AC72 only runs with NLDAS 2/10m fields"
               write(LIS_logunit,*) "[ERR] Program stopping ..."
               call LIS_endrun
-           endif                 
+           endif    
+        elseif (LIS_rc%metforc(m) == "AgERA5") then
+              AC72_struc(n)%forchgt_tq = 2
+              AC72_struc(n)%forchgt_uv = 2                       
         else
            write(LIS_logunit,*) "[ERR] AC72 only runs with the following met forcings: ERA5, MERRA2, NLDAS2"
            write(LIS_logunit,*) "[ERR] Program stopping ..."
@@ -719,8 +753,11 @@ subroutine AC72_setup()
      if ( &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_cco))        .and. &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_maturity))  .and. &
+        LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_flowering))  .and. &
+        LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_hio))  .and. &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_senescence)).and. &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_maxr))      .and. &
+        LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_gdd_lengthflowering))      .and. &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_cgc))           .and. &
         LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_cdc)) ) then
 
@@ -742,6 +779,22 @@ subroutine AC72_setup()
             AC72_struc(n)%ac72(t)%GDDaysToHarvest = placeholder(col, row)
         enddo 
 
+        write(LIS_logunit,*) "AC72: reading parameter GDD_flowering from ", trim(LIS_rc%paramfile(n))
+        call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_gdd_flowering), placeholder)
+        do t = 1, LIS_rc%npatch(n, mtype)
+            col = LIS_surface(n, mtype)%tile(t)%col
+            row = LIS_surface(n, mtype)%tile(t)%row
+            AC72_struc(n)%ac72(t)%GDDaysToFlowering = placeholder(col, row)
+        enddo
+        
+        write(LIS_logunit,*) "AC72: reading parameter GDD_HIo from ", trim(LIS_rc%paramfile(n))
+        call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_gdd_hio), placeholder)
+        do t = 1, LIS_rc%npatch(n, mtype)
+            col = LIS_surface(n, mtype)%tile(t)%col
+            row = LIS_surface(n, mtype)%tile(t)%row
+            AC72_struc(n)%ac72(t)%GDDaysToHIo = placeholder(col, row)
+        enddo 
+
         write(LIS_logunit,*) "AC72: reading parameter GDD_senescence from ", trim(LIS_rc%paramfile(n))
         call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_gdd_senescence), placeholder)
         do t = 1, LIS_rc%npatch(n, mtype)
@@ -756,6 +809,14 @@ subroutine AC72_setup()
             col = LIS_surface(n, mtype)%tile(t)%col
             row = LIS_surface(n, mtype)%tile(t)%row
             AC72_struc(n)%ac72(t)%GDDaysToMaxRooting = placeholder(col, row)
+        enddo 
+
+        write(LIS_logunit,*) "AC72: reading parameter GDD_lengthflowering from ", trim(LIS_rc%paramfile(n))
+        call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_gdd_lengthflowering), placeholder)
+        do t = 1, LIS_rc%npatch(n, mtype)
+            col = LIS_surface(n, mtype)%tile(t)%col
+            row = LIS_surface(n, mtype)%tile(t)%row
+            AC72_struc(n)%ac72(t)%GDDLengthFlowering = placeholder(col, row)
         enddo 
 
         write(LIS_logunit,*) "AC72: reading parameter CGC from ", trim(LIS_rc%paramfile(n))
@@ -774,6 +835,34 @@ subroutine AC72_setup()
             AC72_struc(n)%ac72(t)%GDDCDC = placeholder(col, row)
         enddo 
      endif
+
+   AC72_struc(n)%SowDateFromLDT = .false.
+   if ( LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_sowday)) .and. &
+        LIS_param_has_var(n, trim(AC72_struc(n)%LDT_ncvar_sowmonth)) ) then
+
+      AC72_struc(n)%SowDateFromLDT = .true.
+
+      write(LIS_logunit,*) "AC72: reading parameter AC_SOWDAY from ", trim(LIS_rc%paramfile(n))
+      call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_sowday), placeholder)
+      do t = 1, LIS_rc%npatch(n, mtype)
+         col = LIS_surface(n, mtype)%tile(t)%col
+         row = LIS_surface(n, mtype)%tile(t)%row
+         AC72_struc(n)%ac72(t)%Crop_AnnualStartDay = placeholder(col, row)
+      enddo
+
+      write(LIS_logunit,*) "AC72: reading parameter AC_SOWMONTH from ", trim(LIS_rc%paramfile(n))
+      call LIS_read_param(n, trim(AC72_struc(n)%LDT_ncvar_sowmonth), placeholder)
+      do t = 1, LIS_rc%npatch(n, mtype)
+         col = LIS_surface(n, mtype)%tile(t)%col
+         row = LIS_surface(n, mtype)%tile(t)%row
+         AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth = placeholder(col, row)
+      enddo
+   else
+      do t = 1, LIS_rc%npatch(n, mtype)
+         AC72_struc(n)%ac72(t)%Crop_AnnualStartDay = AC72_struc(n)%Crop_AnnualStartDay
+         AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth = AC72_struc(n)%Crop_AnnualStartMonth
+      enddo
+   endif
    
      ! Louise B - 6 Jan 2026: we could make a look up table if we have a longer list of forcings?
 
@@ -792,6 +881,8 @@ subroutine AC72_setup()
                     elevdiff = (LIS_domain(n)%tile(t)%elev + 2) &
                     - (LIS_forc(n,m)%modelelev(LIS_domain(n)%tile(t)%index) + AC72_struc(n)%forchgt_tq)                   
                     tmp = placeholder(col, row) + (lapse * elevdiff) ! apply lapse-rate corr
+                 elseif (LIS_rc%metforc(m) == "AgERA5") then
+                     tmp = placeholder(col, row)
                  else
                     write(LIS_logunit,*) "[ERR] AC72 only runs with lapse-rate correction turned ON."
                     write(LIS_logunit,*) "[ERR] Program stopping ..."
@@ -817,6 +908,8 @@ subroutine AC72_setup()
                     elevdiff = (LIS_domain(n)%tile(t)%elev + 2) &
                     - (LIS_forc(n,m)%modelelev(LIS_domain(n)%tile(t)%index) + AC72_struc(n)%forchgt_tq)                    
                     tmp = placeholder(col, row) + (lapse * elevdiff) ! apply lapse-rate corr
+                 elseif (LIS_rc%metforc(m) == "AgERA5") then
+                     tmp = placeholder(col, row)                    
                  else
                     write(LIS_logunit,*) "[ERR] AC72 only runs with lapse-rate correction turned ON."
                     write(LIS_logunit,*) "[ERR] Program stopping ..."
@@ -951,6 +1044,12 @@ subroutine AC72_setup()
                 trim(AC72_struc(n)%ac72(t)%cropt)//'.CRO')
         enddo
 
+         if (AC72_struc(n)%SowDateFromLDT) then
+            call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth, &
+                  AC72_struc(n)%ac72(t)%Crop_AnnualStartDay,0,0,0,time1julhours)
+            time1days = (time1julhours - timerefjulhours)/24 + 1
+            call set_project_input(1, 'Crop_Day1', time1days)
+         endif
         ! Set sowing/planting date based on criterion if activated
         ! Set for first year, needs to be defined in main
         if (AC72_struc(n)%Temp_crit) then
@@ -959,13 +1058,29 @@ subroutine AC72_setup()
             call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%Sim_AnnualStartMonth, &
                   AC72_struc(n)%Sim_AnnualStartDay,0,0,0,time1julhours)
             time1days = (time1julhours - timerefjulhours)/24 + 1
-            call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%Crop_AnnualStartMonth, &
-                  AC72_struc(n)%Crop_AnnualStartDay,0,0,0,time1julhours)
+            call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth, &
+                  AC72_struc(n)%ac72(t)%Crop_AnnualStartDay,0,0,0,time1julhours)
             time2days = (time1julhours - timerefjulhours)/24 + 1
             start_day_t = ac72_search_start_Temp(time1days,time2days,AC72_struc(n)%crit_window, &
                                              AC72_struc(n)%Temp_crit_tmin, AC72_struc(n)%Temp_crit_days, &
                                              AC72_struc(n)%Temp_crit_occurrence, AC72_struc(n)%ac72(t)%Tmin_record)
             call set_project_input(1, 'Crop_Day1', start_day_t)
+        endif
+
+        if (AC72_struc(n)%Temp_crit_below) then
+            ! Search start and add it to sim 
+            ! Define start sim (already done before)
+            call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%Sim_AnnualStartMonth, &
+                  AC72_struc(n)%Sim_AnnualStartDay,0,0,0,time1julhours)
+            time1days = (time1julhours - timerefjulhours)/24 + 1
+            call LIS_get_julhr(LIS_rc%yr, AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth, &
+                  AC72_struc(n)%ac72(t)%Crop_AnnualStartDay,0,0,0,time1julhours)
+            time2days = (time1julhours - timerefjulhours)/24 + 1
+            start_day_tb = ac72_search_start_TempBelow(time1days,time2days,AC72_struc(n)%crit_window, &
+                                     AC72_struc(n)%Temp_crit_tmean_below, AC72_struc(n)%Temp_crit_below_days, &
+                                     AC72_struc(n)%Temp_crit_below_occurrence, &
+                                     (AC72_struc(n)%ac72(t)%Tmax_record + AC72_struc(n)%ac72(t)%Tmin_record)/2.)
+            call set_project_input(1, 'Crop_Day1', start_day_tb)
         endif
 
         if (AC72_struc(n)%Rainfall_crit) then
@@ -974,8 +1089,8 @@ subroutine AC72_setup()
             call LIS_get_julhr(LIS_rc%syr, AC72_struc(n)%Sim_AnnualStartMonth, &
                   AC72_struc(n)%Sim_AnnualStartDay,0,0,0,time1julhours)
             time1days = (time1julhours - timerefjulhours)/24 + 1
-            call LIS_get_julhr(LIS_rc%syr, AC72_struc(n)%Crop_AnnualStartMonth, &
-                  AC72_struc(n)%Crop_AnnualStartDay,0,0,0,time1julhours)
+            call LIS_get_julhr(LIS_rc%syr, AC72_struc(n)%ac72(t)%Crop_AnnualStartMonth, &
+                  AC72_struc(n)%ac72(t)%Crop_AnnualStartDay,0,0,0,time1julhours)
             time2days = (time1julhours - timerefjulhours)/24 + 1
             start_day_p = ac72_search_start_Rainfall(time1days,time2days,AC72_struc(n)%crit_window, &
                                              AC72_struc(n)%Rainfall_crit_amount, AC72_struc(n)%Rainfall_crit_days, &
@@ -984,7 +1099,11 @@ subroutine AC72_setup()
         endif
 
         if (AC72_struc(n)%Temp_crit.and.AC72_struc(n)%Rainfall_crit) then
-            call set_project_input(1, 'Crop_Day1', max(start_day_t, start_day_t))
+            call set_project_input(1, 'Crop_Day1', max(start_day_t, start_day_p))
+        endif
+
+        if (AC72_struc(n)%Temp_crit_below.and.AC72_struc(n)%Rainfall_crit) then
+            call set_project_input(1, 'Crop_Day1', max(start_day_tb, start_day_p))
         endif
 
         call CheckForKeepSWC(MultipleRunWithKeepSWC_temp, &
@@ -1192,6 +1311,9 @@ subroutine AC72_setup()
             call SetCrop_GDDaysToHarvest(AC72_struc(n)%ac72(t)%GDDaysToHarvest)
             call SetCrop_GDDaysToMaxRooting(AC72_struc(n)%ac72(t)%GDDaysToMaxRooting)
             call SetCrop_GDDaysToSenescence(AC72_struc(n)%ac72(t)%GDDaysToSenescence)
+            call SetCrop_GDDaysToFlowering(AC72_struc(n)%ac72(t)%GDDaysToFlowering)
+            call SetCrop_GDDaysToHIo(AC72_struc(n)%ac72(t)%GDDaysToHIo)
+            call SetCrop_GDDLengthFlowering(AC72_struc(n)%ac72(t)%GDDLengthFlowering)
             call SetCrop_GDDCGC(AC72_struc(n)%ac72(t)%GDDCGC)
             call SetCrop_GDDCDC(AC72_struc(n)%ac72(t)%GDDCDC)
         endif
@@ -1280,7 +1402,7 @@ subroutine AC72_setup()
 
         ! Check if temperatures are high enough for crop production from Trecord
         ! Get base temperature
-        frac_lower = real(count( ((AC72_struc(n)%ac72(t)%Tmin_record + AC72_struc(n)%ac72(t)%Tmin_record)/2. > &
+        frac_lower = real(count( ((AC72_struc(n)%ac72(t)%Tmax_record + AC72_struc(n)%ac72(t)%Tmin_record)/2. > &
                               AC72_struc(n)%ac72(t)%tbase) )) / 366.
 
         if (frac_lower.lt.0.1) then
@@ -1293,13 +1415,26 @@ subroutine AC72_setup()
         ! Initialize
 
          ! InitializeRunPart1
-         if (AC72_struc(n)%variable_CCx .and. (LIS_rc%nensem(n) .gt. 2)) then
-            call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
-               AC72_struc(n)%variable_CCx,CCx_temp,CCx_range_temp,ens_n,LIS_rc%nensem(n))
+         write(*,*) 'BREL DEBUG: setup call site, use_brel=', AC72_struc(n)%use_brel, ' n=', n
+        if (AC72_struc(n)%variable_CCx .and. (LIS_rc%nensem(n) .gt. 2)) then
+            if (AC72_struc(n)%use_brel) then
+               call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
+                  AC72_struc(n)%variable_CCx,CCx_temp,CCx_range_temp,ens_n,LIS_rc%nensem(n),&
+                  Brel_local=AC72_struc(n)%ac72(t)%Brel)
+            else
+               call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
+                  AC72_struc(n)%variable_CCx,CCx_temp,CCx_range_temp,ens_n,LIS_rc%nensem(n))
+            endif
          else
-            call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
-               AC72_struc(n)%variable_CCx)
+            if (AC72_struc(n)%use_brel) then
+               call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
+                  AC72_struc(n)%variable_CCx,Brel_local=AC72_struc(n)%ac72(t)%Brel)
+            else
+               call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
+                  AC72_struc(n)%variable_CCx)
+            endif
          endif
+         
          call InitializeSimulationRunPart2()
          ! Check if enough GDDays to complete cycle, if not, turn on flag to warn the user
          AC72_struc(n)%AC72(t)%crop = GetCrop()
@@ -1482,6 +1617,8 @@ subroutine AC72_setup()
          AC72_struc(n)%AC72(t)%HItimesAT = GetHItimesAT()
          AC72_struc(n)%AC72(t)%alfaHI = GetalfaHI()
          AC72_struc(n)%AC72(t)%alfaHIAdj = GetalfaHIAdj()
+         AC72_struc(n)%AC72(t)%tDaysZmin = GettDaysZmin()
+         AC72_struc(n)%AC72(t)%tGDDZmin = GettGDDZmin()
          AC72_struc(n)%AC72(t)%NextSimFromDayNr = GetNextSimFromDayNr()
          AC72_struc(n)%AC72(t)%DayNr1Eval = GetDayNr1Eval()
          AC72_struc(n)%AC72(t)%DayNrEval = GetDayNrEval()

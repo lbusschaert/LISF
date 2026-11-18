@@ -105,7 +105,7 @@ subroutine AC72_readcrd()
      call LIS_verify(rc, "AquaCrop.7.2 starting month of crop period: not defined")
   enddo
 
-  ! Temperature criterion
+  ! Temperature criterion (above threshold, e.g. spring sowing)
   call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 temperature criterion for cropping start:", rc = rc)
   if (rc == 0) then
       do n=1, LIS_rc%nnest
@@ -136,6 +136,45 @@ subroutine AC72_readcrd()
       enddo
   endif
 
+  ! Temperature criterion (below threshold, e.g. winter sowing)
+  call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 temperature criterion below for cropping start:", rc = rc)
+  if (rc == 0) then
+      do n=1, LIS_rc%nnest
+         call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%Temp_crit_below, rc=rc)
+         if (AC72_struc(n)%Temp_crit_below) then
+            write(LIS_logunit, *)'[INFO] AC72 temperature criterion (below) for cropping start'
+            call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 temperature criterion Tmean below:", rc = rc)
+            call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%Temp_crit_tmean_below, rc=rc)
+            call LIS_verify(rc, "AquaCrop.7.2 temperature criterion Tmean below: not defined")
+            call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 temperature criterion below consecutive days:", rc = rc)
+            call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%Temp_crit_below_days, rc=rc)
+            call LIS_verify(rc, "AquaCrop.7.2 temperature criterion below consecutive days: not defined")
+            call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 temperature criterion below occurrence:", rc = rc)
+            call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%Temp_crit_below_occurrence, rc=rc)
+            call LIS_verify(rc, "AquaCrop.7.2 temperature criterion below occurrence: not defined")
+            call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 criterion search window length:", rc = rc)
+            call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%crit_window, rc=rc)
+            call LIS_verify(rc, "AquaCrop.7.2 criterion search window length: not defined")
+         else
+            write(LIS_logunit, *)'[INFO] AC72 no temperature criterion (below) for cropping start'
+            AC72_struc(n)%Temp_crit_below = .false.
+         endif
+      enddo
+  else
+      write(LIS_logunit, *)'[INFO] AC72 no temperature criterion (below) for cropping start'
+      do n=1, LIS_rc%nnest
+         AC72_struc(n)%Temp_crit_below = .false.
+      enddo
+  endif
+
+  do n=1, LIS_rc%nnest
+     if (AC72_struc(n)%Temp_crit .and. AC72_struc(n)%Temp_crit_below) then
+        write(LIS_logunit, *) "Fatal error: AquaCrop.7.2 temperature criterion for cropping start ", &
+             "and AquaCrop.7.2 temperature criterion below for cropping start cannot both be enabled."
+        call LIS_endrun()
+     endif
+  enddo
+  
   ! Rainfall criterion
   call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 rainfall criterion for cropping start:", rc = rc)
   if (rc == 0) then
@@ -265,6 +304,23 @@ subroutine AC72_readcrd()
      endif
   enddo
 
+   ! Spatially varying Brel (soil fertility stress from Brel = 1 - SF)
+   do n=1, LIS_rc%nnest
+      call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 use spatially varying Brel:", rc = rc)
+      if (rc == 0) then
+            call ESMF_ConfigGetAttribute(LIS_config, &
+               AC72_struc(n)%use_brel, rc=rc)
+      else
+            AC72_struc(n)%use_brel = .false.
+      endif
+      if (AC72_struc(n)%use_brel) then
+         write(LIS_logunit, *)'[INFO] AC72 spatially varying Brel turned ON'
+      else
+         write(LIS_logunit, *)'[INFO] AC72 spatially varying Brel turned OFF, '//&
+            'using constant soil fertility stress from the management file'
+      endif
+   enddo
+
   ! AquaCrop model soil parameter table
   call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 soil parameter table:", rc = rc)
   do n=1, LIS_rc%nnest
@@ -340,10 +396,16 @@ subroutine AC72_readcrd()
      AC72_struc(n)%LDT_ncvar_tmaxcli_monthly = 'AC_Tmax_clim'
      AC72_struc(n)%LDT_ncvar_gdd_cco = 'GDD_CCo'
      AC72_struc(n)%LDT_ncvar_gdd_maturity = 'GDD_maturity'
+     AC72_struc(n)%LDT_ncvar_gdd_flowering = 'GDD_flowering'
+     AC72_struc(n)%LDT_ncvar_gdd_hio= 'GDD_HIo'
      AC72_struc(n)%LDT_ncvar_gdd_senescence = 'GDD_senescence'
      AC72_struc(n)%LDT_ncvar_gdd_maxr = 'GDD_maxR'
+     AC72_struc(n)%LDT_ncvar_gdd_lengthflowering = 'GDD_lengthflowering'
      AC72_struc(n)%LDT_ncvar_cgc = 'CGC'
      AC72_struc(n)%LDT_ncvar_cdc = 'CDC'
+     AC72_struc(n)%LDT_ncvar_sowday = 'AC_SOWDAY'
+     AC72_struc(n)%LDT_ncvar_sowmonth = 'AC_SOWMONTH'
+     AC72_struc(n)%LDT_ncvar_brel = 'AC_Brel'
   enddo
 
   ! set default restart format to netcdf

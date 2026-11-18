@@ -80,13 +80,13 @@ module AC72_lsmMod
   ! \item[forchgt_uv]
   !   forcing height for wind speed
     ! \item[Temp_crit]
-  !   Uses a temperature criterion for sowing/planting
+  !   Uses an above-minimum temperature criterion for sowing/planting
   ! \item[Temp_crit_tmin]
-  !   Minimum temperature threshold (temperature criterion for sowing/planting)
+  !   Minimum temperature threshold (above-minimum temperature criterion for sowing/planting)
   ! \item[Temp_crit_days]
-  !   number of consecutive days (temperature criterion for sowing/planting)
+  !   number of consecutive days (above-minimum temperature criterion for sowing/planting)
   ! \item[Temp_crit_occurrence]
-  !   Number of occurrences (temperature criterion for sowing/planting)
+  !   Number of occurrences (above-minimum temperature criterion for sowing/planting)
   ! \item[Rainfall_crit]
   !   Uses a rainfall criterion for sowing/planting
   ! \item[Rainfall_crit_amount]
@@ -97,6 +97,14 @@ module AC72_lsmMod
   !   Number of occurrences (rainfall criterion for sowing/planting)
   ! \item[crit_window]
   !   Length of search window in days (rainfall and/or criterion for sowing/planting)
+  ! \item[Temp_crit_below]
+  !   Uses a below-mean temperature criterion for sowing/planting
+  ! \item[Temp_crit_tmean_below]
+  !   Daily mean temperature threshold (below-mean temperature criterion for sowing/planting)
+  ! \item[Temp_crit_below_days]
+  !   number of consecutive days (below-mean temperature criterion for sowing/planting)
+  ! \item[Temp_crit_below_occurrence]
+  !   Number of occurrences (below-mean temperature criterion for sowing/planting)
 
   !
   ! !REVISION HISTORY:
@@ -130,10 +138,17 @@ module AC72_lsmMod
      character*128      :: LDT_ncvar_tmaxcli_monthly
      character*128      :: LDT_ncvar_gdd_cco
      character*128      :: LDT_ncvar_gdd_maturity
+     character*128      :: LDT_ncvar_gdd_flowering
+     character*128      :: LDT_ncvar_gdd_hio
      character*128      :: LDT_ncvar_gdd_senescence
      character*128      :: LDT_ncvar_gdd_maxr
+     character*128      :: LDT_ncvar_gdd_lengthflowering
      character*128      :: LDT_ncvar_cgc
      character*128      :: LDT_ncvar_cdc
+     character*128      :: LDT_ncvar_sowday
+     character*128      :: LDT_ncvar_sowmonth
+     character*128      :: LDT_ncvar_brel
+     logical            :: use_brel
 
      !-------------------------------------------------------------------------
      ! ts, Count, rstInterval, outInterval
@@ -203,10 +218,15 @@ module AC72_lsmMod
      integer            :: Rainfall_crit_days
      integer            :: Rainfall_crit_occurrence
      integer            :: crit_window
+     logical            :: Temp_crit_below
+     integer            :: Temp_crit_tmean_below
+     integer            :: Temp_crit_below_days
+     integer            :: Temp_crit_below_occurrence
      logical            :: QC_opt
      type(AC72dec), pointer :: ac72(:)
 
      logical :: GDDfromLDT
+     logical :: SowDateFromLDT
 
   end type AC72_type_dec
 

@@ -197,6 +197,10 @@ type CompartmentIndividual
         !! - relative wetness (RUNOFF)
         !! - evaporation process
         !! - transpiration process *)
+    real(sp) :: SinkMajor 
+        !! maximum possible water extraction (with current water stress)
+    real(sp) :: SinkMinor 
+        !! required extraction considering root distribution (no water stress)
     !! salinity factors
     real(sp), dimension(11) :: Salt
         !! salt content in solution in cells (g/m2)
@@ -1084,8 +1088,41 @@ type(SoilLayerIndividual), dimension(max_SoilLayers) :: soillayer
 type(rep_DayEventInt), dimension(5) :: IrriBeforeSeason
 type(rep_DayEventInt), dimension(5) :: IrriAfterSeason
 
+! LIS output diagnostics: daily stress coefficients (1 = no stress)
+real(sp) :: KsPolH_out = 1._sp
+real(sp) :: KsPolC_out = 1._sp
+real(sp) :: KsAer_out = 1._sp
+
 
 contains
+
+
+real(sp) function GetKsPolH_out()
+    GetKsPolH_out = KsPolH_out
+end function GetKsPolH_out
+
+subroutine SetKsPolH_out(val)
+    real(sp), intent(in) :: val
+    KsPolH_out = val
+end subroutine SetKsPolH_out
+
+real(sp) function GetKsPolC_out()
+    GetKsPolC_out = KsPolC_out
+end function GetKsPolC_out
+
+subroutine SetKsPolC_out(val)
+    real(sp), intent(in) :: val
+    KsPolC_out = val
+end subroutine SetKsPolC_out
+
+real(sp) function GetKsAer_out()
+    GetKsAer_out = KsAer_out
+end function GetKsAer_out
+
+subroutine SetKsAer_out(val)
+    real(sp), intent(in) :: val
+    KsAer_out = val
+end subroutine SetKsAer_out
 
 
 real(sp) function DeduceAquaCropVersion(FullNameXXFile)
@@ -5162,10 +5199,19 @@ subroutine LoadCrop(FullName)
        call SetCrop_GDDaysToHarvest(TempInt)
     endif
 
-    read(fhandle, *) TempInt
-    call SetCrop_GDDaysToFlowering(TempInt)
-    read(fhandle, *) TempInt
-    call SetCrop_GDDLengthFlowering(TempInt)
+    ! When 'External' is set for GDD parameters, do not set GDD Crop parameters
+    read(fhandle, '(A)') buffer
+    read(buffer, *, iostat=rc) TempInt
+    if (rc == 0) then
+       call SetCrop_GDDaysToFlowering(TempInt)
+    endif
+    
+    ! When 'External' is set for GDD parameters, do not set GDD Crop parameters
+    read(fhandle, '(A)') buffer
+    read(buffer, *, iostat=rc) TempInt
+    if (rc == 0) then
+       call SetCrop_GDDLengthFlowering(TempInt)
+    endif
 
     ! When 'External' is set for GDD parameters, do not set GDD Crop parameters
     read(fhandle, '(A)') buffer
@@ -5180,8 +5226,12 @@ subroutine LoadCrop(FullName)
        call SetCrop_GDDCDC(TempDouble)
     endif
 
-    read(fhandle, *) TempInt
-    call SetCrop_GDDaysToHIo(TempInt)
+    ! When 'External' is set for GDD parameters, do not set GDD Crop parameters
+    read(fhandle, '(A)') buffer
+    read(buffer, *, iostat=rc) TempInt
+    if (rc == 0) then
+       call SetCrop_GDDaysToHIo(TempInt)
+    endif
 
     ! -----  UPDATE yield response to water for Version 3.1
     ! leafy vegetable crop has an Harvest Index which builds up
@@ -5621,6 +5671,7 @@ real(sp) function HarvestIndexDay(DAP, DaysToFlower, HImax, dHIdt, CCi, &
     integer(int32), parameter :: HIo = 1
     real(sp) :: HIGC, HIday, HIGClinear, dHIdt_local
     integer(int32) :: t, tMax, tSwitch
+    real(sp) :: CCthreshold
 
     dHIdt_local = dHIdt
     t = DAP - GetSimulation_DelayedDays() - DaysToFlower
@@ -5678,13 +5729,18 @@ real(sp) function HarvestIndexDay(DAP, DaysToFlower, HImax, dHIdt, CCi, &
 
         ! adjust HIfinal if required for inadequate photosynthesis (unsufficient green canopy)
         tMax = roundc(HImax/dHIdt_local, mold=1)
-        if ((HIfinal == HImax) .and. (t <= tmax) &
-                              .and. ((CCi+epsilon(0._sp)) <= (PercCCxHIfinal/100._sp)) &
+        if ((GetCrop_subkind() /= subkind_Vegetative) &
+            .and. (GetCrop_subkind() /= subkind_Forage)) then
+            CCthreshold = PercCCxHIfinal
+            if ((100._sp* GetCrop_CCo()) > PercCCxHIfinal) then
+                CCthreshold = (100._sp* (1.1*GetCrop_CCo()))
+            end if
+            if ((HIfinal == HImax) .and. (t <= tmax) &
+                              .and. ((CCi+epsilon(0._sp)) <= (CCthreshold/100._sp)) &
                               .and. (TheCCxWithered > epsilon(0._sp)) &
-                              .and. (CCi < TheCCxWithered) &
-                              .and. (GetCrop_subkind() /= subkind_Vegetative) &
-                              .and. (GetCrop_subkind() /= subkind_Forage)) then
-            HIfinal = roundc(HIday, mold=1)
+                              .and. (CCi < TheCCxWithered)) then
+                HIfinal = roundc(HIday, mold=1)
+            end if
         end if
         if (HIday > HIfinal) then
             HIday = HIfinal
@@ -15134,6 +15190,24 @@ function GetCompartment_WFactor(i) result(WFactor)
 end function GetCompartment_WFactor
 
 
+function GetCompartment_SinkMajor(i) result(SinkMajor)
+    !! Getter for the "SinkMajor" attribute of the "compartment" global variable.
+    integer(int32), intent(in) :: i
+    real(sp) :: SinkMajor
+
+    SinkMajor = compartment(i)%SinkMajor
+end function GetCompartment_SinkMajor
+
+
+function GetCompartment_SinkMinor(i) result(SinkMinor)
+    !! Getter for the "SinkMinor" attribute of the "compartment" global variable.
+    integer(int32), intent(in) :: i
+    real(sp) :: SinkMinor
+
+    SinkMinor = compartment(i)%SinkMinor
+end function GetCompartment_SinkMinor
+
+
 function GetCompartment_Salt(i1, i2) result(Salt)
     !! Getter for individual elements of "Salt" attribute of the "compartment" global variable.
     integer(int32), intent(in) :: i1
@@ -15233,6 +15307,24 @@ subroutine SetCompartment_WFactor(i, WFactor)
 
     compartment(i)%WFactor = WFactor
 end subroutine SetCompartment_WFactor
+
+
+subroutine SetCompartment_SinkMajor(i, SinkMajor)
+    !! Setter for the "SinkMajor" attribute of the "compartment" global variable.
+    integer(int32), intent(in) :: i
+    real(sp), intent(in) :: SinkMajor
+
+    compartment(i)%SinkMajor = SinkMajor
+end subroutine SetCompartment_SinkMajor
+
+
+subroutine SetCompartment_SinkMinor(i, SinkMinor)
+    !! Setter for the "SinkMinor" attribute of the "compartment" global variable.
+    integer(int32), intent(in) :: i
+    real(sp), intent(in) :: SinkMinor
+
+    compartment(i)%SinkMinor = SinkMinor
+end subroutine SetCompartment_SinkMinor
 
 
 subroutine SetCompartment_Salt(i1, i2, Salt)
