@@ -88,6 +88,18 @@ module era5_forcingMod
      integer      :: mo1,mo2
 
      integer, allocatable :: G2P(:,:)
+     ! Part of the grid that the interpolation of this process uses (see
+     ! era5_input_box): columns c0:c1, rows r0:r1
+     integer                :: c0, c1, r0, r1
+     ! Union of the boxes of all processes (columns cg0:cg1, rows rg0:rg1) and
+     ! its nbox land points: the master process reads land points pg0:pg1 of the
+     ! forcing files, keeps the nbox points of the union box (boxpts: their
+     ! indices into the npts land points) and broadcasts them; G2B maps a grid
+     ! cell of the union box to its index 1..nbox (0: sea). See era5_input_box.
+     integer                :: cg0, cg1, rg0, rg1
+     integer                :: nbox, pg0, pg1
+     integer, allocatable   :: boxpts(:)
+     integer, allocatable   :: G2B(:,:)
      integer                :: mi
      integer, allocatable   :: n111(:)
      integer, allocatable   :: n121(:)
@@ -377,6 +389,8 @@ contains
        call LIS_verify(nf90_get_var(ftn,G2PId, era5_struc(n)%G2P),&
             'nf90_get_var failed for G2P in read_era5') 
        call LIS_verify(nf90_close(ftn))
+
+       call era5_input_box(n)
 #endif
        
        if ( LIS_rc%met_ecor(findex) == "lapse-rate" .or. &
@@ -389,5 +403,140 @@ contains
     
     
   end subroutine init_era5
+
+!BOP
+!
+! !ROUTINE: era5_input_box
+! \label{era5_input_box}
+!
+! !INTERFACE:
+  subroutine era5_input_box(n)
+! !USES:
+    use LIS_logMod, only : LIS_logunit, LIS_verify
+#if (defined SPMD)
+    use LIS_mpiMod, only : LIS_mpi_comm, MPI_INTEGER, MPI_MIN, MPI_MAX
+#endif
+    implicit none
+! !ARGUMENTS:
+    integer, intent(in) :: n
+!
+! !DESCRIPTION:
+!  Sets era5\_struc(n)\%c0:c1, r0:r1: the smallest box of the ERA5 grid that
+!  holds every input point used by the spatial interpolation weights of this
+!  process (n111..n221, n112..n222, n113); interp\_era5\_var fills only this
+!  box. Points outside the box are never used by the interpolation. A domain
+!  that crosses the date line gets the full width of the grid.
+!
+!  Also sets the union of the boxes of all processes (cg0:cg1, rg0:rg1), its
+!  land points (nbox, boxpts, G2B; the npts points stored in the forcing files
+!  are mapped to the grid by G2P) and the range pg0:pg1 of land points that
+!  holds them: the master process reads this range, keeps the land points of
+!  the union box and broadcasts them (read\_era5), so that the forcing files are
+!  read once per run instead of once per process.
+!EOP
+    integer :: nc, c, r, k, ierr
+    integer :: lo(2), hi(2), glo(2), ghi(2)
+
+    nc = era5_struc(n)%ncold
+    era5_struc(n)%c0 = nc + 1
+    era5_struc(n)%c1 = 0
+    era5_struc(n)%r0 = era5_struc(n)%nrold + 1
+    era5_struc(n)%r1 = 0
+
+    if(allocated(era5_struc(n)%n111)) then
+       call add_points(era5_struc(n)%n111)
+       call add_points(era5_struc(n)%n121)
+       call add_points(era5_struc(n)%n211)
+       call add_points(era5_struc(n)%n221)
+    endif
+    if(allocated(era5_struc(n)%n112)) then
+       call add_points(pack(era5_struc(n)%n112, .true.))
+       call add_points(pack(era5_struc(n)%n122, .true.))
+       call add_points(pack(era5_struc(n)%n212, .true.))
+       call add_points(pack(era5_struc(n)%n222, .true.))
+    endif
+    if(allocated(era5_struc(n)%n113)) then
+       call add_points(era5_struc(n)%n113)
+    endif
+
+    ! no input point (should not happen): the whole grid
+    if(era5_struc(n)%c1 < era5_struc(n)%c0 .or. &
+         era5_struc(n)%r1 < era5_struc(n)%r0) then
+       era5_struc(n)%c0 = 1
+       era5_struc(n)%c1 = nc
+       era5_struc(n)%r0 = 1
+       era5_struc(n)%r1 = era5_struc(n)%nrold
+    endif
+
+    ! union of the boxes of all processes
+    lo = (/era5_struc(n)%c0, era5_struc(n)%r0/)
+    hi = (/era5_struc(n)%c1, era5_struc(n)%r1/)
+#if (defined SPMD)
+    call MPI_Allreduce(lo, glo, 2, MPI_INTEGER, MPI_MIN, LIS_mpi_comm, ierr)
+    call LIS_verify(ierr, 'MPI_Allreduce failed in era5_input_box')
+    call MPI_Allreduce(hi, ghi, 2, MPI_INTEGER, MPI_MAX, LIS_mpi_comm, ierr)
+    call LIS_verify(ierr, 'MPI_Allreduce failed in era5_input_box')
+#else
+    glo = lo
+    ghi = hi
+#endif
+    era5_struc(n)%cg0 = glo(1)
+    era5_struc(n)%rg0 = glo(2)
+    era5_struc(n)%cg1 = ghi(1)
+    era5_struc(n)%rg1 = ghi(2)
+
+    ! land points of the union box (G2P > 0: index of the land point in the
+    ! files, else sea), numbered 1..nbox (row by row)
+    allocate(era5_struc(n)%G2B(era5_struc(n)%cg0:era5_struc(n)%cg1, &
+         era5_struc(n)%rg0:era5_struc(n)%rg1))
+    era5_struc(n)%nbox = count(era5_struc(n)%G2P( &
+         era5_struc(n)%cg0:era5_struc(n)%cg1, &
+         era5_struc(n)%rg0:era5_struc(n)%rg1) > 0)
+    allocate(era5_struc(n)%boxpts(max(era5_struc(n)%nbox, 1)))
+    era5_struc(n)%boxpts = 1
+    era5_struc(n)%G2B = 0
+    k = 0
+    do r = era5_struc(n)%rg0, era5_struc(n)%rg1
+       do c = era5_struc(n)%cg0, era5_struc(n)%cg1
+          if(era5_struc(n)%G2P(c,r) > 0) then
+             k = k + 1
+             era5_struc(n)%G2B(c,r) = k
+             era5_struc(n)%boxpts(k) = era5_struc(n)%G2P(c,r)
+          endif
+       enddo
+    enddo
+    ! the range of land points the master reads (one point if there is no land)
+    era5_struc(n)%pg0 = minval(era5_struc(n)%boxpts)
+    era5_struc(n)%pg1 = maxval(era5_struc(n)%boxpts)
+
+    write(LIS_logunit,*) '[INFO] ERA5: this process interpolates from grid columns ', &
+         era5_struc(n)%c0,'-',era5_struc(n)%c1,', rows ', &
+         era5_struc(n)%r0,'-',era5_struc(n)%r1
+    write(LIS_logunit,*) '[INFO] ERA5: the master process reads land points ', &
+         era5_struc(n)%pg0,'-',era5_struc(n)%pg1,' of ',era5_struc(n)%npts, &
+         ' and broadcasts the ',era5_struc(n)%nbox,' in grid columns ', &
+         era5_struc(n)%cg0,'-',era5_struc(n)%cg1,', rows ', &
+         era5_struc(n)%rg0,'-',era5_struc(n)%rg1
+
+  contains
+
+    ! extends the box by the input points k (1-based indices into the
+    ! ncold x nrold grid; values <= 0 are unused weights)
+    subroutine add_points(k)
+      integer, intent(in) :: k(:)
+      integer :: i, c, r
+
+      do i = 1, size(k)
+         if(k(i) < 1 .or. k(i) > era5_struc(n)%mi) cycle
+         c = mod(k(i)-1, nc) + 1
+         r = (k(i)-1)/nc + 1
+         era5_struc(n)%c0 = min(era5_struc(n)%c0, c)
+         era5_struc(n)%c1 = max(era5_struc(n)%c1, c)
+         era5_struc(n)%r0 = min(era5_struc(n)%r0, r)
+         era5_struc(n)%r1 = max(era5_struc(n)%r1, r)
+      enddo
+    end subroutine add_points
+
+  end subroutine era5_input_box
 end module era5_forcingMod
 
