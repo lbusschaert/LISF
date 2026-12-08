@@ -35,6 +35,13 @@ module agera5_forcingMod
      logical      :: reset_flag
 
      integer                :: mi
+     ! Box of the AgERA5 grid (columns c0:c1, rows r0:r1, in the south-to-north
+     ! row order of the interpolation grid) that holds every input point the
+     ! spatial interpolation of this process uses (see agera5_input_box)
+     integer                :: c0, c1, r0, r1
+     ! Union of the boxes of all processes: the box the master process reads and
+     ! broadcasts (see agera5_get_box in read_agera5)
+     integer                :: cg0, cg1, rg0, rg1
      integer, allocatable   :: n111(:)
      integer, allocatable   :: n121(:)
      integer, allocatable   :: n211(:)
@@ -199,6 +206,8 @@ contains
           call LIS_endrun()
        endif
 
+       call agera5_input_box(n)
+
        call LIS_registerAlarm("agera5 forcing alarm",&
             86400.0,86400.0)
        agera5_struc(n)%startFlag = .true.
@@ -272,4 +281,113 @@ contains
     enddo   ! End nest loop
 
   end subroutine init_agera5
+
+!BOP
+!
+! !ROUTINE: agera5_input_box
+! \label{agera5_input_box}
+!
+! !REVISION HISTORY:
+!  07 Dec 2026: Louise Busschaert; adapted from merra2_input_box (S. Corveleyn)
+!
+! !INTERFACE:
+  subroutine agera5_input_box(n)
+! !USES:
+    use LIS_logMod, only : LIS_logunit, LIS_verify
+#if (defined SPMD)
+    use LIS_mpiMod, only : LIS_mpi_comm, MPI_INTEGER, MPI_MIN, MPI_MAX
+#endif
+    implicit none
+! !ARGUMENTS:
+    integer, intent(in) :: n
+!
+! !DESCRIPTION:
+!  Sets agera5\_struc(n)\%c0:c1, r0:r1: the smallest box of the AgERA5 grid that
+!  holds every input point used by the spatial interpolation weights of this
+!  process (n111..n221, n112..n222, n113). Rows are counted from the south, as
+!  in the interpolation grid (the files are stored north to south: read\_agera5
+!  converts). Points outside the box are never used by the interpolation.
+!  A domain that crosses the date line gets the full width of the grid.
+!
+!  Also sets agera5\_struc(n)\%cg0:cg1, rg0:rg1, the union of the boxes of all
+!  processes: the master process reads this box and broadcasts it, so that the
+!  forcing files are read once per run instead of once per process.
+!EOP
+    integer :: nc, ierr
+    integer :: lo(2), hi(2), glo(2), ghi(2)
+
+    nc = agera5_struc(n)%ncold
+    agera5_struc(n)%c0 = nc + 1
+    agera5_struc(n)%c1 = 0
+    agera5_struc(n)%r0 = agera5_struc(n)%nrold + 1
+    agera5_struc(n)%r1 = 0
+
+    if(allocated(agera5_struc(n)%n111)) then
+       call add_points(agera5_struc(n)%n111)
+       call add_points(agera5_struc(n)%n121)
+       call add_points(agera5_struc(n)%n211)
+       call add_points(agera5_struc(n)%n221)
+    endif
+    if(allocated(agera5_struc(n)%n112)) then
+       call add_points(pack(agera5_struc(n)%n112, .true.))
+       call add_points(pack(agera5_struc(n)%n122, .true.))
+       call add_points(pack(agera5_struc(n)%n212, .true.))
+       call add_points(pack(agera5_struc(n)%n222, .true.))
+    endif
+    if(allocated(agera5_struc(n)%n113)) then
+       call add_points(agera5_struc(n)%n113)
+    endif
+
+    ! no input point (should not happen): read the whole grid
+    if(agera5_struc(n)%c1 < agera5_struc(n)%c0 .or. &
+         agera5_struc(n)%r1 < agera5_struc(n)%r0) then
+       agera5_struc(n)%c0 = 1
+       agera5_struc(n)%c1 = nc
+       agera5_struc(n)%r0 = 1
+       agera5_struc(n)%r1 = agera5_struc(n)%nrold
+    endif
+
+    lo = (/agera5_struc(n)%c0, agera5_struc(n)%r0/)
+    hi = (/agera5_struc(n)%c1, agera5_struc(n)%r1/)
+#if (defined SPMD)
+    call MPI_Allreduce(lo, glo, 2, MPI_INTEGER, MPI_MIN, LIS_mpi_comm, ierr)
+    call LIS_verify(ierr, 'MPI_Allreduce failed in agera5_input_box')
+    call MPI_Allreduce(hi, ghi, 2, MPI_INTEGER, MPI_MAX, LIS_mpi_comm, ierr)
+    call LIS_verify(ierr, 'MPI_Allreduce failed in agera5_input_box')
+#else
+    glo = lo
+    ghi = hi
+#endif
+    agera5_struc(n)%cg0 = glo(1)
+    agera5_struc(n)%rg0 = glo(2)
+    agera5_struc(n)%cg1 = ghi(1)
+    agera5_struc(n)%rg1 = ghi(2)
+
+    write(LIS_logunit,*) '[INFO] AgERA5: this process interpolates from grid columns ', &
+         agera5_struc(n)%c0,'-',agera5_struc(n)%c1,', rows (from south) ', &
+         agera5_struc(n)%r0,'-',agera5_struc(n)%r1
+    write(LIS_logunit,*) '[INFO] AgERA5: the master process reads grid columns ', &
+         agera5_struc(n)%cg0,'-',agera5_struc(n)%cg1,', rows (from south) ', &
+         agera5_struc(n)%rg0,'-',agera5_struc(n)%rg1, ' and broadcasts them'
+
+  contains
+
+    ! extends the box by the input points k (1-based indices into the
+    ! ncold x nrold grid; values <= 0 are unused weights)
+    subroutine add_points(k)
+      integer, intent(in) :: k(:)
+      integer :: i, c, r
+
+      do i = 1, size(k)
+         if(k(i) < 1 .or. k(i) > agera5_struc(n)%mi) cycle
+         c = mod(k(i)-1, nc) + 1
+         r = (k(i)-1)/nc + 1
+         agera5_struc(n)%c0 = min(agera5_struc(n)%c0, c)
+         agera5_struc(n)%c1 = max(agera5_struc(n)%c1, c)
+         agera5_struc(n)%r0 = min(agera5_struc(n)%r0, r)
+         agera5_struc(n)%r1 = max(agera5_struc(n)%r1, r)
+      enddo
+    end subroutine add_points
+
+  end subroutine agera5_input_box
 end module agera5_forcingMod

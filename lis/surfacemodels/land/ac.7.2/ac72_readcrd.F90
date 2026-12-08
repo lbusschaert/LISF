@@ -277,30 +277,117 @@ subroutine AC72_readcrd()
       endif
    enddo
 
-  ! Perturb irrigation
+  ! Paddy rice: flood window (overrides the depth of the IRR file outside
+  ! the window) and restrictive subsoil layer
+  do n=1, LIS_rc%nnest
+     call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 paddy rice:", rc = rc)
+     if (rc == 0) then
+        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%paddy, rc=rc)
+        call LIS_verify(rc, "AquaCrop.7.2 paddy rice: invalid value")
+     else
+        AC72_struc(n)%paddy = .false.
+     endif
+
+     if (AC72_struc(n)%paddy) then
+        call ESMF_ConfigFindLabel(LIS_config, &
+             "AquaCrop.7.2 paddy flood start (days after sowing):", rc = rc)
+        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%paddy_flood_start, rc=rc)
+        call LIS_verify(rc, "AquaCrop.7.2 paddy flood start (days after sowing): not defined")
+
+        call ESMF_ConfigFindLabel(LIS_config, &
+             "AquaCrop.7.2 paddy flood end (days before maturity):", rc = rc)
+        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%paddy_flood_end, rc=rc)
+        call LIS_verify(rc, "AquaCrop.7.2 paddy flood end (days before maturity): not defined")
+
+        call ESMF_ConfigFindLabel(LIS_config, &
+             "AquaCrop.7.2 paddy restrictive layer Ksat (mm/day):", rc = rc)
+        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%paddy_ksat_sub, rc=rc)
+        call LIS_verify(rc, "AquaCrop.7.2 paddy restrictive layer Ksat (mm/day): not defined")
+
+        call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 paddy drain days:", rc = rc)
+        if (rc == 0) then
+           call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%paddy_drain_days, rc=rc)
+           call LIS_verify(rc, "AquaCrop.7.2 paddy drain days: invalid value")
+        else
+           AC72_struc(n)%paddy_drain_days = 0
+        endif
+        if (AC72_struc(n)%paddy_drain_days < 0) then
+           write(LIS_logunit, *)'[ERR] AquaCrop.7.2 paddy drain days must be >= 0'
+           call LIS_endrun
+        endif
+
+        write(LIS_logunit, *)'[INFO] AC72 paddy rice turned ON: flood from DAS > ', &
+             AC72_struc(n)%paddy_flood_start, ' to DAS <= DaysToHarvest - ', &
+             AC72_struc(n)%paddy_flood_end, '; Ksat soil layers 2-n (mm/day) = ', &
+             AC72_struc(n)%paddy_ksat_sub, '; drain days = ', AC72_struc(n)%paddy_drain_days
+     else
+        write(LIS_logunit, *)'[INFO] AC72 paddy rice turned OFF'
+     endif
+  enddo
+
+  ! Perturb irrigation (ensembles, LIS_rc%nensem >= 2). The arguments depend on
+  ! the paddy switch (read above):
+  !  - paddy off (generated irrigation, e.g. sprinkler): start day, fixed amount
+  !    and the refill thresholds (% RAW), either as a list of values in the config
+  !    ("irrigation perturbation thresholds:") or one value per member in a file
+  !    ("irrigation perturbation file:", old format)
+  !  - paddy on: lists of flood start and flood end values; every combination
+  !    is used (members in blocks, see ac72_setup)
+  ! Lists: values separated by blanks on one line, a '#' ends the list.
   do n=1, LIS_rc%nnest
      call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 perturb irrigation:", rc = rc)
      if (rc == 0) then
         call ESMF_ConfigGetAttribute(LIS_config, &
               AC72_struc(n)%irrpert, rc=rc)
-        write(LIS_logunit, *)'[INFO] AC72 perturb irrigation turned ON'
      else
         AC72_struc(n)%irrpert = .false.
      endif
+     AC72_struc(n)%irrpert_thr_nvals = -1
+     AC72_struc(n)%paddy_nstart = 0
+     AC72_struc(n)%paddy_nend = 0
 
-     ! read other options for irrigation perturbation
      if (AC72_struc(n)%irrpert) then
-        call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 start day irrigation (DAP):", rc = rc)
-        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_start, rc=rc)
-        call LIS_verify(rc, "AquaCrop.7.2 start day irrigation (DAP): not defined")
-      
-        call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 fixed amount (mm):", rc = rc)
-        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_amount, rc=rc)
-        call LIS_verify(rc, "AquaCrop.7.2 fixed amount (mm): not defined")
+        if (AC72_struc(n)%paddy) then
+           call read_int_list("AquaCrop.7.2 paddy flood start values (days after sowing):", &
+                AC72_struc(n)%paddy_start_vals, AC72_struc(n)%paddy_nstart)
+           if (AC72_struc(n)%paddy_nstart < 1) then
+              write(LIS_logunit, *)'[ERR] AquaCrop.7.2 paddy flood start values (days after sowing): not defined'
+              call LIS_endrun
+           endif
+           call read_int_list("AquaCrop.7.2 paddy flood end values (days before maturity):", &
+                AC72_struc(n)%paddy_end_vals, AC72_struc(n)%paddy_nend)
+           if (AC72_struc(n)%paddy_nend < 1) then
+              write(LIS_logunit, *)'[ERR] AquaCrop.7.2 paddy flood end values (days before maturity): not defined'
+              call LIS_endrun
+           endif
+           write(LIS_logunit, *)'[INFO] AC72 perturb irrigation turned ON (paddy): flood start values ', &
+                AC72_struc(n)%paddy_start_vals, '; flood end values ', AC72_struc(n)%paddy_end_vals
+        else
+           call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 start day irrigation (DAP):", rc = rc)
+           call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_start, rc=rc)
+           call LIS_verify(rc, "AquaCrop.7.2 start day irrigation (DAP): not defined")
 
-        call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 irrigation perturbation file:", rc = rc)
-        call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_thresholdfile, rc=rc)
-        call LIS_verify(rc, "AquaCrop.7.2 irrigation perturbation file: not defined")
+           call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 fixed amount (mm):", rc = rc)
+           call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_amount, rc=rc)
+           call LIS_verify(rc, "AquaCrop.7.2 fixed amount (mm): not defined")
+
+           call read_int_list("AquaCrop.7.2 irrigation perturbation thresholds:", &
+                AC72_struc(n)%irrpert_thr_vals, AC72_struc(n)%irrpert_thr_nvals)
+           if (AC72_struc(n)%irrpert_thr_nvals == 0) then
+              write(LIS_logunit, *)'[ERR] AquaCrop.7.2 irrigation perturbation thresholds: no values'
+              call LIS_endrun
+           elseif (AC72_struc(n)%irrpert_thr_nvals < 0) then
+              call ESMF_ConfigFindLabel(LIS_config, "AquaCrop.7.2 irrigation perturbation file:", rc = rc)
+              call ESMF_ConfigGetAttribute(LIS_config, AC72_struc(n)%irrpert_thresholdfile, rc=rc)
+              call LIS_verify(rc, "AquaCrop.7.2 irrigation perturbation thresholds: or "// &
+                   "AquaCrop.7.2 irrigation perturbation file: not defined")
+              write(LIS_logunit, *)'[INFO] AC72 perturb irrigation turned ON: thresholds from file ', &
+                   trim(AC72_struc(n)%irrpert_thresholdfile)
+           else
+              write(LIS_logunit, *)'[INFO] AC72 perturb irrigation turned ON: thresholds ', &
+                   AC72_struc(n)%irrpert_thr_vals
+           endif
+        endif
      endif
   enddo
 
@@ -440,4 +527,43 @@ subroutine AC72_readcrd()
   write(LIS_logunit, *) "[INFO] Finish reading LIS configuration file for AquaCrop.7.2 model"
 
 #endif
+
+contains
+
+  subroutine read_int_list(label, vals, nv)
+    ! Reads the integers after label (one line, blank separated, a '#' ends
+    ! the list). nv = -1 if the label is not in the config file.
+    character(len=*), intent(in)      :: label
+    integer, allocatable, intent(out) :: vals(:)
+    integer, intent(out)              :: nv
+    integer, parameter :: maxv = 100
+    integer            :: tmp(maxv), nw, k, rc2, ios
+    character(len=64)  :: word
+
+    nv = -1
+    call ESMF_ConfigFindLabel(LIS_config, label, rc=rc2)
+    if (rc2 /= 0) return
+    nw = ESMF_ConfigGetLen(LIS_config, label=label, rc=rc2)
+    call LIS_verify(rc2, trim(label)//' could not be read')
+    call ESMF_ConfigFindLabel(LIS_config, label, rc=rc2)
+    nv = 0
+    do k = 1, nw
+       call ESMF_ConfigGetAttribute(LIS_config, word, rc=rc2)
+       if (rc2 /= 0) exit
+       if (word(1:1) == '#') exit
+       if (nv >= maxv) then
+          write(LIS_logunit, *)'[ERR] ', trim(label), ' more than ', maxv, ' values'
+          call LIS_endrun
+       endif
+       read(word, *, iostat=ios) tmp(nv+1)
+       if (ios /= 0) then
+          write(LIS_logunit, *)'[ERR] ', trim(label), ' invalid value: ', trim(word)
+          call LIS_endrun
+       endif
+       nv = nv + 1
+    enddo
+    allocate(vals(max(nv,1)))
+    if (nv > 0) vals(1:nv) = tmp(1:nv)
+  end subroutine read_int_list
+
 end subroutine AC72_readcrd

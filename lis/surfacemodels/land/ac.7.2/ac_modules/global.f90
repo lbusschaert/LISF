@@ -1064,9 +1064,15 @@ real(sp) :: TminCropReference ! degC
 real(sp) :: TmaxTnxReference365Days ! degC
 real(sp) :: TminTnxReference365Days ! degC
 real(sp), dimension(1:366) :: TmaxRun, TminRun
+! LIS: number of TminRun/TmaxRun reads with an index outside 1-366 (wrapped)
+integer(int32) :: TRunIndexOutOfRange = 0
 real(sp), dimension(1:12) ::  TmaxTnxReference12MonthsRun, TminTnxReference12MonthsRun
 real(sp), dimension(1:365) :: TmaxCropReferenceRun, TminCropReferenceRun
 real(sp), dimension(1:365) :: TmaxTnxReference365DaysRun, TminTnxReference365DaysRun
+! LIS: set in SumCalendarDaysReferenceTnx when a crop stage is not reached
+! within MaxRefCropDays with the reference (climatology) temperatures
+integer(int32), parameter :: MaxRefCropDays = 730
+logical :: TnxReferenceOutOfRange = .false.
 
 logical :: EvapoEntireSoilSurface ! True of soil wetted by RAIN (false = IRRIGATION and fw < 1)
 logical :: PreDay, OutDaily, Out8Irri
@@ -8470,8 +8476,22 @@ integer(int32) function SumCalendarDaysReferenceTnx(ValGDDays, RefCropDay1,&
             if (i >= 365) then
                 i = i - 365
             end if
+            ! LIS: a start more than 2 years after RefCropDay1 (only when an
+            ! earlier stage was already flagged below) would read outside the
+            ! 365-day reference arrays: flag and wrap the index
+            if ((i < 0) .or. (i >= 365)) then
+                call SetTnxReferenceOutOfRange(.true.)
+                i = modulo(i, 365)
+            end if
 
             do while (RemainingGDDays > 0.1_sp)
+                ! LIS: reference climate too cold for the crop (stage not
+                ! reached within MaxRefCropDays, or DayGDD = 0 all year which
+                ! would loop forever): flag (checked in AC72) and stop
+                if (NrCDays >= MaxRefCropDays) then
+                    call SetTnxReferenceOutOfRange(.true.)
+                    exit
+                end if
                 i = i + 1
                 if (i == size(GetTminCropReferenceRun())) then
                     i = 1
@@ -13134,6 +13154,20 @@ subroutine SetTnxReferenceFile(str)
 end subroutine SetTnxReferenceFile
 
 
+logical function GetTnxReferenceOutOfRange()
+    !! Getter for the "TnxReferenceOutOfRange" global variable (LIS).
+    GetTnxReferenceOutOfRange = TnxReferenceOutOfRange
+end function GetTnxReferenceOutOfRange
+
+
+subroutine SetTnxReferenceOutOfRange(flag)
+    !! Setter for the "TnxReferenceOutOfRange" global variable (LIS).
+    logical, intent(in) :: flag
+
+    TnxReferenceOutOfRange = flag
+end subroutine SetTnxReferenceOutOfRange
+
+
 function GetTnxReferenceFileFull() result(str)
     !! Getter for the "TnxReferenceFileFull" global variable.
     character(len=:), allocatable :: str
@@ -16633,12 +16667,33 @@ function GetTminRun() result(TminRun_out)
 end function GetTminRun
 
 
+integer(int32) function TRunIndex(i) result(ii)
+    !! LIS: index into TminRun/TmaxRun (1-366). Calendar/GDD routines can ask
+    !! for a day beyond the end of the 1-year record (e.g. a stage that starts
+    !! after 31 Dec, such as flowering of a late/cold crop), which read outside
+    !! the array (garbage, possibly NaN). Such indices are wrapped like in the
+    !! loops of SumCalendarDays (366 -> 1, i.e. a 365-day cycle). Indices
+    !! within 1-366 are unchanged.
+    integer(int32), intent(in) :: i
+
+    ii = i
+    if ((i < 1) .or. (i > 366)) then
+        ii = modulo(i-1, 365) + 1
+        TRunIndexOutOfRange = TRunIndexOutOfRange + 1
+        if (TRunIndexOutOfRange <= 5) then
+            write(*,*) '[WARN] AC72: TminRun/TmaxRun index out of range: ', i, &
+                       ' wrapped to ', ii
+        end if
+    end if
+end function TRunIndex
+
+
 function GetTminRun_i(i) result(TminRun_i)
     !! Getter for individual elements of the "GetTminRun" global variable.
     integer(int32), intent(in) :: i
     real(sp) :: TminRun_i
 
-    TminRun_i = TminRun(i)
+    TminRun_i = TminRun(TRunIndex(i))
     !TminRun_i = real(roundc(10000*real(TminRun(i),kind=sp),mold=int32)/10000._sp,kind=sp)
 end function GetTminRun_i
 
@@ -16674,7 +16729,7 @@ function GetTmaxRun_i(i) result(TmaxRun_i)
     integer(int32), intent(in) :: i
     real(sp) :: TmaxRun_i
 
-    TmaxRun_i = TmaxRun(i)
+    TmaxRun_i = TmaxRun(TRunIndex(i))
 end function GetTmaxRun_i
 
 

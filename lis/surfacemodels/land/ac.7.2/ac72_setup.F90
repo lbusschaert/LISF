@@ -328,6 +328,8 @@ subroutine AC72_setup()
        SetTminRun,&
        SetTminTnxReference12MonthsRun, &
        SetTnxReferenceFile,&
+       GetTnxReferenceOutOfRange,&
+       SetTnxReferenceOutOfRange,&
        SetTnxReferenceYear,&
        SetTotalSaltContent,&
        SetTotalWaterContent,&
@@ -551,7 +553,8 @@ subroutine AC72_setup()
 
   use AC72_lsmMod
   use ac72_prep_f,    only: ac72_read_Trecord, ac72_search_start_Temp, &
-                            ac72_search_start_Rainfall, ac72_search_start_TempBelow
+                            ac72_search_start_Rainfall, ac72_search_start_TempBelow, &
+                            AC72_set_invalid_tile
 
   use LIS_constantsMod, only: LIS_CONST_TKFRZ
   use LIS_coreMod,   only: LIS_rc, LIS_surface, LIS_domain
@@ -597,6 +600,7 @@ subroutine AC72_setup()
   integer           :: start_day_t, start_day_p, start_day_tb
 
   integer           :: ierr
+  integer           :: mem, ncomb, nblk, icomb ! irrigation/paddy perturbation
 
   integer(intEnum) :: TheProjectType
 
@@ -1019,13 +1023,54 @@ subroutine AC72_setup()
      ! Read annual temperature record
      call ac72_read_Trecord(n)
 
+     ! Irrigation perturbation: values per ensemble member. Members are assigned
+     ! in blocks: with nv values (or combinations) and nensem members (a multiple
+     ! of nv), members 1..nensem/nv get value 1, the next block value 2, etc.
+     ! Paddy: combination c = (start index) + nstart*(end index), i.e. the start
+     ! values vary fastest.
      if ((AC72_struc(n)%irrpert).and.(LIS_rc%nensem(n).ge.2)) then
+        if (AC72_struc(n)%paddy) then
+           ncomb = AC72_struc(n)%paddy_nstart * AC72_struc(n)%paddy_nend
+           if (mod(LIS_rc%nensem(n), ncomb) /= 0) then
+              write(LIS_logunit, *) '[ERR] AC72 paddy perturbation: number of ensembles (', &
+                   LIS_rc%nensem(n), ') is not a multiple of the number of flood start x end combinations (', &
+                   ncomb, ')'
+              call LIS_endrun
+           endif
+           nblk = LIS_rc%nensem(n) / ncomb
+           allocate(AC72_struc(n)%paddy_start_mem(LIS_rc%nensem(n)))
+           allocate(AC72_struc(n)%paddy_end_mem(LIS_rc%nensem(n)))
+           do mem = 1, LIS_rc%nensem(n)
+              icomb = (mem - 1) / nblk
+              AC72_struc(n)%paddy_start_mem(mem) = &
+                   AC72_struc(n)%paddy_start_vals(mod(icomb, AC72_struc(n)%paddy_nstart) + 1)
+              AC72_struc(n)%paddy_end_mem(mem) = &
+                   AC72_struc(n)%paddy_end_vals(icomb / AC72_struc(n)%paddy_nstart + 1)
+           enddo
+           write(LIS_logunit, *) '[INFO] AC72 paddy flood start per member: ', AC72_struc(n)%paddy_start_mem
+           write(LIS_logunit, *) '[INFO] AC72 paddy flood end per member:   ', AC72_struc(n)%paddy_end_mem
+        else
            allocate(AC72_struc(n)%irrpert_thresholds(LIS_rc%nensem(n)))
-           ! Open interval file
-           open(19, FILE=trim(AC72_struc(n)%irrpert_thresholdfile),FORM='FORMATTED',STATUS='OLD',IOSTAT=ierr)
-           call LIS_verify(ierr,'AC72_setup.F: failure opening irrpert threshold file')
-           read(19,*) AC72_struc(n)%irrpert_thresholds
-           write(LIS_logunit, *) AC72_struc(n)%irrpert_thresholds
+           if (AC72_struc(n)%irrpert_thr_nvals > 0) then
+              if (mod(LIS_rc%nensem(n), AC72_struc(n)%irrpert_thr_nvals) /= 0) then
+                 write(LIS_logunit, *) '[ERR] AC72 irrigation perturbation: number of ensembles (', &
+                      LIS_rc%nensem(n), ') is not a multiple of the number of thresholds (', &
+                      AC72_struc(n)%irrpert_thr_nvals, ')'
+                 call LIS_endrun
+              endif
+              nblk = LIS_rc%nensem(n) / AC72_struc(n)%irrpert_thr_nvals
+              do mem = 1, LIS_rc%nensem(n)
+                 AC72_struc(n)%irrpert_thresholds(mem) = AC72_struc(n)%irrpert_thr_vals((mem - 1) / nblk + 1)
+              enddo
+           else
+              ! Open threshold file (one value per member)
+              open(19, FILE=trim(AC72_struc(n)%irrpert_thresholdfile),FORM='FORMATTED',STATUS='OLD',IOSTAT=ierr)
+              call LIS_verify(ierr,'AC72_setup.F: failure opening irrpert threshold file')
+              read(19,*) AC72_struc(n)%irrpert_thresholds
+              close(19)
+           endif
+           write(LIS_logunit, *) '[INFO] AC72 irrigation thresholds per member: ', AC72_struc(n)%irrpert_thresholds
+        endif
      endif
 
      ! InitializeSimulation (year)
@@ -1298,7 +1343,14 @@ subroutine AC72_setup()
               AC72_struc(n)%ac72(t)%SoilLayer(l)%Thickness = AC72_struc(n)%Thickness(l)
               AC72_struc(n)%ac72(t)%SoilLayer(l)%GravelMass = 0.0
               AC72_struc(n)%ac72(t)%SoilLayer(l)%GravelVol = 0.0
+              ! Paddy rice: restrictive (puddled/plough-pan) subsoil, only Ksat changed
+              if (AC72_struc(n)%paddy) then
+                 AC72_struc(n)%ac72(t)%SoilLayer(l)%InfRate = AC72_struc(n)%paddy_ksat_sub
+              endif
            enddo
+        elseif (AC72_struc(n)%paddy) then
+           write(LIS_logunit, *) '[ERR] AC72 paddy rice needs at least 2 soil layers'
+           call LIS_endrun
         endif
 
         if (AC72_struc(n)%NrSoilLayers.lt.5) then !repeat the last layer
@@ -1420,11 +1472,23 @@ subroutine AC72_setup()
            AC72_struc(n)%ac72(t)%valid_sim = 1
         endif
 
+        ! Missing Tmin/Tmax climatology (e.g. small islands/coastal cells where
+        ! the forcing climatology is udef but the forcing itself is not):
+        ! the stress/GDD reference relations cannot be computed, skip the tile
+        if (any(AC72_struc(n)%ac72(t)%tmincli_monthly .eq. LIS_rc%udef) .or. &
+            any(AC72_struc(n)%ac72(t)%tmaxcli_monthly .eq. LIS_rc%udef)) then
+           if (AC72_struc(n)%ac72(t)%valid_sim .eq. 1) then
+              write(LIS_logunit,*) '[WARN] AC72: missing Tmin/Tmax climatology, tile not simulated: col ', &
+                   LIS_surface(n, mtype)%tile(t)%col, ' row ', LIS_surface(n, mtype)%tile(t)%row
+           endif
+           AC72_struc(n)%ac72(t)%valid_sim = 0
+        endif
+
         if (AC72_struc(n)%ac72(t)%valid_sim.eq.1) then
         ! Initialize
 
          ! InitializeRunPart1
-         write(*,*) 'BREL DEBUG: setup call site, use_brel=', AC72_struc(n)%use_brel, ' n=', n
+         call SetTnxReferenceOutOfRange(.false.)
         if (AC72_struc(n)%variable_CCx .and. (LIS_rc%nensem(n) .gt. 2)) then
             if (AC72_struc(n)%use_brel) then
                call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
@@ -1443,7 +1507,18 @@ subroutine AC72_setup()
                   AC72_struc(n)%variable_CCx)
             endif
          endif
-         
+
+         ! Reference (climatology) temperatures too cold to reach a crop stage
+         ! within 2 years: tile not simulated, output set to missing
+         if (GetTnxReferenceOutOfRange()) then
+            write(LIS_logunit,*) '[WARN] AC72: crop stage not reached within 2 years with the ', &
+                 'reference climatology, tile not simulated: col ', &
+                 LIS_surface(n, mtype)%tile(t)%col, ' row ', LIS_surface(n, mtype)%tile(t)%row
+            AC72_struc(n)%ac72(t)%valid_sim = 0
+         endif
+        endif
+
+        if (AC72_struc(n)%ac72(t)%valid_sim.eq.1) then
          call InitializeSimulationRunPart2()
          ! Check if enough GDDays to complete cycle, if not, turn on flag to warn the user
          AC72_struc(n)%AC72(t)%crop = GetCrop()
@@ -1462,7 +1537,8 @@ subroutine AC72_setup()
             call fIrri_close()
         endif
 
-       if ((AC72_struc(n)%irrpert) .and. (LIS_rc%nensem(n) .ge. 2)) then
+       if ((AC72_struc(n)%irrpert) .and. (LIS_rc%nensem(n) .ge. 2) &
+            .and. (.not. AC72_struc(n)%paddy)) then
          ens_n = mod(t-1, LIS_rc%nensem(n)) + 1
          call SetIrriInfoRecord1_TimeInfo(AC72_struc(n)%irrpert_thresholds(ens_n)) ! %depleted RAW
          call SetIrriInfoRecord1_FromDay(AC72_struc(n)%irrpert_start) ! start DAP
@@ -1662,25 +1738,7 @@ subroutine AC72_setup()
          endif
 
       else ! No valid temperatures for crop growth, set all output variables to Nan
-         do l = 1, 12
-            AC72_struc(n)%ac72(t)%smc(l) = -9999.0 ! Gets overwritten by initial conditions, 
-                                                   ! need to be reset in main
-         end do
-         AC72_struc(n)%ac72(t)%SumWaBal%Biomass        = -9999.0
-         AC72_struc(n)%ac72(t)%RootZoneWC_Actual       = -9999.0
-         AC72_struc(n)%ac72(t)%RootZoneWC_WP           = -9999.0
-         AC72_struc(n)%ac72(t)%RootZoneWC_FC           = -9999.0
-         AC72_struc(n)%ac72(t)%Tact                    = -9999.0
-         AC72_struc(n)%ac72(t)%Eact                    = -9999.0
-         AC72_struc(n)%ac72(t)%eto                     = -9999.0
-         AC72_struc(n)%ac72(t)%RootingDepth            = -9999.0
-         AC72_struc(n)%ac72(t)%CCiActual               = -9999.0
-         AC72_struc(n)%ac72(t)%SumWaBal%YieldPart      = -9999.0
-         AC72_struc(n)%ac72(t)%SumWaBal%Irrigation     = -9999.0
-         AC72_struc(n)%ac72(t)%Irrigation              = -9999.0
-         AC72_struc(n)%ac72(t)%StressLeaf              = -9999.0
-         AC72_struc(n)%ac72(t)%StressSenescence        = -9999.0
-         AC72_struc(n)%ac72(t)%cycle_complete          = 0  ! kept as logical/flag
+         call AC72_set_invalid_tile(n, t)
       endif
      enddo ! do t = 1, LIS_rc%npatch(n, mtype)
      ! If we restart on the first day of simulation

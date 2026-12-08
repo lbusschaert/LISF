@@ -94,8 +94,11 @@ subroutine get_agera5(n, findex)
      write(LIS_logunit,*) '[INFO] AgERA5 bookend 2: ', yr2, mo2, da2
 
      kk = 1
-     
-     ! Read bookend 1
+
+     ! Read the current day only: AgERA5 values are daily and used for the
+     ! whole day (timeinterp_agera5 uses metdata1). The next day's file
+     ! (bookend 2) is not read: it was never used, and it does not exist
+     ! after the last day of the data.
      call agera5file(n, kk, findex, agera5_struc(n)%agera5dir, &
           yr1, mo1, da1, filename)
      write(LIS_logunit,*) '[INFO] Reading AgERA5 file: ', trim(filename)
@@ -104,56 +107,26 @@ subroutine get_agera5(n, findex)
      call read_agera5(n, kk, findex, order, filename, ferror)
 
      if ( ferror == 1 ) then
-        write(LIS_logunit,*) '[ERR] Error reading AgERA5 file1: ', trim(filename)
+        write(LIS_logunit,*) '[ERR] Error reading AgERA5 file: ', trim(filename)
         call LIS_endrun()
      endif
 
-     ! Read bookend 2
-     call agera5file(n, kk, findex, agera5_struc(n)%agera5dir, &
-          yr2, mo2, da2, filename)
-     write(LIS_logunit,*) '[INFO] Reading AgERA5 file: ', trim(filename)
+     ! Map the daily record into metdata1 (metdata2 kept equal, unused)
+     do r=1,LIS_rc%lnr(n)
+        do c=1,LIS_rc%lnc(n)
+           if (LIS_domain(n)%gindex(c,r).ne.-1) then
+              agera5_struc(n)%metdata1(:,:,LIS_domain(n)%gindex(c,r)) = &
+                   agera5_struc(n)%ageraforc1(:,:,1,(c+(r-1)*LIS_rc%lnc(n)))
+              agera5_struc(n)%metdata2(:,:,LIS_domain(n)%gindex(c,r)) = &
+                   agera5_struc(n)%ageraforc1(:,:,1,(c+(r-1)*LIS_rc%lnc(n)))
+           endif
+        enddo
+     enddo
 
-     order = 2
-     call read_agera5(n, kk, findex, order, filename, ferror)
-
-     if ( ferror == 1 ) then
-        write(LIS_logunit,*) '[ERR] Error reading AgERA5 file2: ', trim(filename)
-        call LIS_endrun()
-     endif
-
+     ! Assign the daily AgERA5 times (time2 = next day: next read)
      agera5_struc(n)%agera5time1 = time1
      agera5_struc(n)%agera5time2 = time2
   endif
-
-      do r=1,LIS_rc%lnr(n)
-        do c=1,LIS_rc%lnc(n)
-           if (LIS_domain(n)%gindex(c,r).ne.-1) then
-
-              if ( order == 1 ) then
-                   ! Daily AgERA5: Mapping the single daily record (index 1) 
-                   ! into the time placeholders.
-                   agera5_struc(n)%metdata1(:,:,LIS_domain(n)%gindex(c,r)) = &
-                         agera5_struc(n)%ageraforc1(:,:,1,&  ! Use 1 instead of hr_int
-                         (c+(r-1)*LIS_rc%lnc(n)))
-                   agera5_struc(n)%metdata2(:,:,LIS_domain(n)%gindex(c,r)) = &
-                         agera5_struc(n)%ageraforc1(:,:,1,&  ! Use 1 instead of hr_int
-                         (c+(r-1)*LIS_rc%lnc(n)))
-              else
-                   agera5_struc(n)%metdata1(:,:,LIS_domain(n)%gindex(c,r)) = &
-                         agera5_struc(n)%ageraforc1(:,:,1,& 
-                         (c+(r-1)*LIS_rc%lnc(n)))
-                   agera5_struc(n)%metdata2(:,:,LIS_domain(n)%gindex(c,r)) = &
-                         agera5_struc(n)%ageraforc2(:,:,1,& 
-                         (c+(r-1)*LIS_rc%lnc(n)))
-              endif
-
-            endif
-         enddo
-      enddo
-
-      ! Assign the daily AgERA5 times:
-      agera5_struc(n)%agera5time2 = time2
-      agera5_struc(n)%agera5time1 = time1
 
 end subroutine get_agera5
 

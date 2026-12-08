@@ -1123,7 +1123,9 @@ contains
        
     enddo
 
-    if(LIS_rc%nperts.gt.0) then 
+    ! also register the alarm with forcing perturbations only (no DA instance),
+    ! so that perturbation restart files are written
+    if(LIS_rc%nperts.gt.0 .or. LIS_rc%perturb_forcing.ne."none") then 
            !   call LIS_registerAlarm("LIS pert restart alarm",&
            !        LIS_rc%ts ,&  
            !        LIS_rc%pertrestartInterval)

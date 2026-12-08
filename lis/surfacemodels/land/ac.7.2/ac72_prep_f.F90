@@ -54,6 +54,50 @@ contains
 
   !BOP
   !
+  ! !ROUTINE: AC72_set_invalid_tile
+  ! \label{AC72_set_invalid_tile}
+  !
+  ! !REVISION HISTORY:
+  !  18 Nov 2026, Louise Busschaert; moved from AC72_setup, also used in AC72_main
+  !
+  ! !INTERFACE:
+  subroutine AC72_set_invalid_tile(n, t)
+    ! !USES:
+    use AC72_lsmMod, only: AC72_struc
+    !
+    ! !DESCRIPTION:
+    !  Tile that is not simulated (valid_sim = 0): set all output variables
+    !  to -9999 (written as missing values).
+    !EOP
+    implicit none
+    integer, intent(in) :: n, t
+
+    integer :: l
+
+    AC72_struc(n)%ac72(t)%valid_sim = 0
+    do l = 1, 12
+       AC72_struc(n)%ac72(t)%smc(l) = -9999.0 ! Gets overwritten by initial conditions,
+                                              ! need to be reset in main
+    end do
+    AC72_struc(n)%ac72(t)%SumWaBal%Biomass        = -9999.0
+    AC72_struc(n)%ac72(t)%RootZoneWC_Actual       = -9999.0
+    AC72_struc(n)%ac72(t)%RootZoneWC_WP           = -9999.0
+    AC72_struc(n)%ac72(t)%RootZoneWC_FC           = -9999.0
+    AC72_struc(n)%ac72(t)%Tact                    = -9999.0
+    AC72_struc(n)%ac72(t)%Eact                    = -9999.0
+    AC72_struc(n)%ac72(t)%eto                     = -9999.0
+    AC72_struc(n)%ac72(t)%RootingDepth            = -9999.0
+    AC72_struc(n)%ac72(t)%CCiActual               = -9999.0
+    AC72_struc(n)%ac72(t)%SumWaBal%YieldPart      = -9999.0
+    AC72_struc(n)%ac72(t)%SumWaBal%Irrigation     = -9999.0
+    AC72_struc(n)%ac72(t)%Irrigation              = -9999.0
+    AC72_struc(n)%ac72(t)%StressLeaf              = -9999.0
+    AC72_struc(n)%ac72(t)%StressSenescence        = -9999.0
+    AC72_struc(n)%ac72(t)%cycle_complete          = 0  ! kept as logical/flag
+  end subroutine AC72_set_invalid_tile
+
+  !BOP
+  !
   ! !ROUTINE: AC72_ETo_calc
   ! \label{AC72_ETo_calc}
   !
@@ -185,7 +229,8 @@ contains
     real, allocatable     :: daily_pcp_arr(:,:)
     real, allocatable     :: subdaily_arr(:,:)
     type(lisrcdec)        :: LIS_rc_saved
-    type(forcpertdec), allocatable :: forcPert_saved(:)
+    type(forcpertdec)     :: forcPert_saved
+    logical               :: save_forcpert
     integer               :: i, j, k, t, status, met_ts, m, tid
     integer               :: yr_start
     logical               :: using_agera5
@@ -219,13 +264,15 @@ contains
     ! Save current LIS_rc
     LIS_rc_saved = LIS_rc
 
-    ! Save full forcing perturbation state
-    allocate(forcPert_saved(LIS_rc%nforcepert))
-    do k = 1, LIS_rc%nforcepert
-      ! allocate deep copies
-      allocate(forcPert_saved(k)%Forcepert_rseed, source=forcPert(n,k)%Forcepert_rseed)
-      allocate(forcPert_saved(k)%Forcepert_ntrmdt, source=forcPert(n,k)%Forcepert_ntrmdt)
-    end do
+    ! Save full forcing perturbation state (deep copies)
+    ! The forcing perturbation of nest n is held in forcPert(n,1) (gmaoPert_init
+    ! allocates forcPert(nnest,1)); the perturbed variables are the first
+    ! dimension of its arrays, so there is no loop over nforcepert here.
+    save_forcpert = (trim(LIS_rc%perturb_forcing) .eq. "GMAO scheme")
+    if (save_forcpert) then
+       allocate(forcPert_saved%Forcepert_rseed,  source=forcPert(n,1)%Forcepert_rseed)
+       allocate(forcPert_saved%Forcepert_ntrmdt, source=forcPert(n,1)%Forcepert_ntrmdt)
+    endif
 
     ! Re-initialize met forcings
     do m=1,LIS_rc%nmetforc
@@ -383,11 +430,11 @@ contains
     ! Reset LIS_rc
     LIS_rc = LIS_rc_saved
     ! Restore full forcing perturbation state
-    do k = 1, LIS_rc%nforcepert
-      forcPert(n,k)%Forcepert_rseed  = forcPert_saved(k)%Forcepert_rseed
-      forcPert(n,k)%Forcepert_ntrmdt = forcPert_saved(k)%Forcepert_ntrmdt
-    end do
-    deallocate(forcPert_saved)
+    if (save_forcpert) then
+       forcPert(n,1)%Forcepert_rseed  = forcPert_saved%Forcepert_rseed
+       forcPert(n,1)%Forcepert_ntrmdt = forcPert_saved%Forcepert_ntrmdt
+       deallocate(forcPert_saved%Forcepert_rseed, forcPert_saved%Forcepert_ntrmdt)
+    endif
 
     ! Set LIS_rc to reset clock
     LIS_rc%syr = LIS_rc_saved%yr
@@ -616,5 +663,6 @@ integer function ac72_search_start_Rainfall(startsim_julian_days, startcrop_juli
     ac72_search_start_Rainfall = startcrop_julian_days + (search_end - search_start)
 
 end function ac72_search_start_Rainfall
+
 
 end module ac72_prep_f

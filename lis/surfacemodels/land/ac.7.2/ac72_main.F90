@@ -97,6 +97,7 @@ subroutine AC72_main(n)
        GetIrriMode,&
        GetManagement,&
        GetManagement_Cuttings,&
+       GetManagement_BundHeight,&
        GetMaxPlotNew,&
        GetMaxPlotTr,&
        GetNrCompartments,&
@@ -148,6 +149,7 @@ subroutine AC72_main(n)
        GetSoil,&
        GetSoilLayer,&
        GetSumWaBal,&
+       GetSumWaBal_Runoff,&
        GetSurf0,&
        GetSurfaceStorage,&
        GetTact,&
@@ -233,6 +235,7 @@ subroutine AC72_main(n)
        SetIrriMode,&
        SetManagement,&
        SetManagement_Cuttings,&
+       SetManagement_BundHeight,&
        SetMaxPlotNew,&
        SetMaxPlotTr,&
        SetNrCompartments,&
@@ -278,6 +281,7 @@ subroutine AC72_main(n)
        SetSoil,&
        SetSoilLayer,&
        SetSumWaBal,&
+       SetSumWaBal_Runoff,&
        SetSurf0,&
        SetSurfaceStorage,&
        SetTact,&
@@ -293,6 +297,8 @@ subroutine AC72_main(n)
        SetTminRun_i, &
        SetTminTnxReference12MonthsRun, &
        SetTnxReferenceFile, &
+       GetTnxReferenceOutOfRange, &
+       SetTnxReferenceOutOfRange, &
        SetTnxReferenceYear,&
        SetTotalSaltContent,&
        SetTotalWaterContent,&
@@ -370,6 +376,8 @@ subroutine AC72_main(n)
        GetIrriInfoRecord1, &
        GetIrriInfoRecord1,&
        GetIrriInfoRecord1_NoMoreInfo,&
+       GetIrriInfoRecord1_DepthInfo,&
+       GetIrriInfoRecord1_FromDay,&
        GetIrriInfoRecord2, &
        GetIrriInfoRecord2,&
        GetIrriInterval,&
@@ -538,6 +546,11 @@ subroutine AC72_main(n)
   logical              :: alarmCheck
   integer              :: l
   integer              :: irr_record_flag, DNr ! for irri file management
+  integer              :: paddy_das, paddy_depth, paddy_fromday ! paddy flood window
+  logical              :: paddy_gated, paddy_bund_set
+  integer              :: paddy_dd ! day in drain period
+  integer              :: paddy_fs, paddy_fe ! flood start/end of this tile (member)
+  real                 :: paddy_bund_file, paddy_residual
   character(250)       :: TempStr
   integer              :: rc
   logical              :: isAgERA5
@@ -1173,7 +1186,7 @@ subroutine AC72_main(n)
             ! End variable CCx
 
              ! InitializeRunPart
-            write(*,*) 'BREL DEBUG: main call site, use_brel=', AC72_struc(n)%use_brel, ' n=', n
+            call SetTnxReferenceOutOfRange(.false.)
             if (AC72_struc(n)%variable_CCx .and. (LIS_rc%nensem(n) .gt. 2)) then
                if (AC72_struc(n)%use_brel) then
                   call InitializeRunPart1(int(AC72_struc(n)%irun, kind=int8), AC72_struc(n)%ac72(t)%TheProjectType,&
@@ -1192,7 +1205,16 @@ subroutine AC72_main(n)
                      AC72_struc(n)%variable_CCx)
                endif
             endif
-            
+
+            ! Reference (climatology) temperatures too cold to reach a crop stage
+            ! within 2 years (can change with the planting date): tile no longer
+            ! simulated, output set to missing at the end of this step
+            if (GetTnxReferenceOutOfRange()) then
+               write(LIS_logunit,*) '[WARN] AC72: crop stage not reached within 2 years with the ', &
+                    'reference climatology, tile no longer simulated: tile ', t
+               AC72_struc(n)%ac72(t)%valid_sim = 0
+            endif
+
              call InitializeSimulationRunPart2()
              AC72_struc(n)%ac72(t)%HarvestNow = .false. ! Initialize to false
              ! Check if enough GDDays to complete cycle
@@ -1230,7 +1252,8 @@ subroutine AC72_main(n)
                   AC72_struc(n)%ac72(t)%irri_lnr = 0
                endif
             endif
-            if ((AC72_struc(n)%irrpert) .and. (LIS_rc%nensem(n) .ge. 2)) then
+            if ((AC72_struc(n)%irrpert) .and. (LIS_rc%nensem(n) .ge. 2) &
+                 .and. (.not. AC72_struc(n)%paddy)) then
               ens_n = mod(t-1, LIS_rc%nensem(n)) + 1
               call SetIrriInfoRecord1_TimeInfo(AC72_struc(n)%irrpert_thresholds(ens_n)) ! %depleted RAW
               call SetIrriInfoRecord1_FromDay(AC72_struc(n)%irrpert_start) ! start DAP
@@ -1241,10 +1264,75 @@ subroutine AC72_main(n)
             AC72_struc(n)%read_Trecord = 0
          end if
 
+         ! Paddy rice: flood window and bunds set by LIS (DAS = day in season, sowing = 1).
+         !  - flood window (DAS > flood start, DAS <= DaysToHarvest - flood end):
+         !    bunds and irrigation depth from the MAN/IRR files
+         !  - drain days 1..N after the window: no irrigation, bund height lowered
+         !    linearly from the MAN value to 0.01 m; water above the bunds spills as runoff
+         !  - any other day (before the window, after draining, off-season): no
+         !    irrigation, no bunds; a remaining water layer is moved to runoff.
+         ! Depth and bund height are changed for this day only and restored after
+         ! the time step (they are stored in the tile).
+         paddy_gated = .false.
+         paddy_bund_set = .false.
+         paddy_residual = 0.0
+         if (AC72_struc(n)%paddy) then
+            paddy_fs = AC72_struc(n)%paddy_flood_start
+            paddy_fe = AC72_struc(n)%paddy_flood_end
+            if ((AC72_struc(n)%irrpert) .and. (LIS_rc%nensem(n) .ge. 2)) then
+               ens_n = mod(t-1, LIS_rc%nensem(n)) + 1
+               paddy_fs = AC72_struc(n)%paddy_start_mem(ens_n)
+               paddy_fe = AC72_struc(n)%paddy_end_mem(ens_n)
+            endif
+            paddy_das = GetDayNri() - GetCrop_Day1() + 1
+            paddy_dd = paddy_das - (GetCrop_DaysToHarvest() - paddy_fe)
+            if ((GetIrriMode().eq.IrriMode_Generate) .and. &
+                 ((paddy_das <= paddy_fs) .or. (paddy_dd > 0))) then
+               paddy_depth = GetIrriInfoRecord1_DepthInfo()
+               paddy_fromday = GetIrriInfoRecord1_FromDay()
+               call SetIrriInfoRecord1_DepthInfo(0)
+               paddy_gated = .true.
+            endif
+            if ((paddy_das <= paddy_fs) .or. (paddy_dd > 0)) then
+               paddy_bund_file = GetManagement_BundHeight()
+               paddy_bund_set = .true.
+               if ((paddy_das > paddy_fs) .and. &
+                    (paddy_dd <= AC72_struc(n)%paddy_drain_days)) then
+                  ! drain period: lower the bunds
+                  call SetManagement_BundHeight(max(0.01, paddy_bund_file - &
+                       (paddy_bund_file - 0.01) * real(paddy_dd) / &
+                       real(AC72_struc(n)%paddy_drain_days)))
+               else
+                  ! no bunds: remaining water layer leaves the field as runoff
+                  call SetManagement_BundHeight(0.0)
+                  paddy_residual = GetSurfaceStorage()
+                  if (paddy_residual > 0.0) then
+                     call SetSurfaceStorage(0.0)
+                     call SetECStorage(0.0)
+                  endif
+               endif
+            endif
+         endif
+
          ! Run AC
          tmp_wpi = AC72_struc(n)%ac72(t)%WPi
          call AdvanceOneTimeStep(tmp_wpi, AC72_struc(n)%ac72(t)%HarvestNow)
          AC72_struc(n)%ac72(t)%WPi = tmp_wpi
+
+         ! Paddy rice: restore the file depth (unless a new record was read) and
+         ! bund height; book the removed water layer as runoff of this day
+         if (paddy_gated) then
+            if (GetIrriInfoRecord1_FromDay().eq.paddy_fromday) then
+               call SetIrriInfoRecord1_DepthInfo(paddy_depth)
+            endif
+         endif
+         if (paddy_bund_set) then
+            call SetManagement_BundHeight(paddy_bund_file)
+            if (paddy_residual > 0.0) then
+               call SetRunoff(GetRunoff() + paddy_residual)
+               call SetSumWaBal_Runoff(GetSumWaBal_Runoff() + paddy_residual)
+            endif
+         endif
 
          ! Store CCiPot
          SumGDDadjCC = real(undef_int, kind=sp)
@@ -1519,6 +1607,11 @@ subroutine AC72_main(n)
             AC72_struc(n)%InitializeRun = 1 ! Next surface model run, initialize
             AC72_struc(n)%read_Trecord = 1 ! Next surface model run, read meteo record
          end if
+
+         ! Tile flagged during the re-initialization above: missing output from now on
+         if (AC72_struc(n)%ac72(t)%valid_sim.eq.0) then
+            call AC72_set_invalid_tile(n, t)
+         endif
         endif ! If not valid sim, just write output
 
         ! Diagnostic output variables
@@ -1614,6 +1707,9 @@ subroutine AC72_main(n)
         ![ 28] output variable: Drain (unit=mm).  *** deep drainage below the root zone
         call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_AC_Drain, value = AC72_struc(n)%ac72(t)%SumWaBal%Drain, &
              vlevel=1, unit="mm", direction="-", surface_type = LIS_rc%lsm_index)
+        ! surface water storage between the bunds (pond depth) at the end of the day, mm = kg/m2 (TBL entry "SurfStor")
+        call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_SURFSTOR, value = AC72_struc(n)%ac72(t)%SurfaceStorage, &
+             vlevel=1, unit="kg m-2", direction="-", surface_type = LIS_rc%lsm_index)
         ![ 29] output variable: SumGDD (unit=degC-day).  *** cumulative growing degree days since sowing
         call LIS_diagnoseSurfaceOutputVar(n, t, LIS_MOC_AC_SumGDD, value = AC72_struc(n)%ac72(t)%SumGDD, &
              vlevel=1, unit="degC-d", direction="-", surface_type = LIS_rc%lsm_index)

@@ -184,8 +184,24 @@ module AC72_lsmMod
      integer :: irrpert_start
      integer :: irrpert_amount
      character(len=256) :: irrpert_thresholdfile
-     integer, pointer      :: irrpert_thresholds(:)
+     integer, pointer      :: irrpert_thresholds(:)   ! per ensemble member
+     integer               :: irrpert_thr_nvals       ! -1: thresholds from file
+     integer, allocatable  :: irrpert_thr_vals(:)     ! threshold values from config list
      ! End irrpert
+
+     !-------------------------------------------------------------------------
+     ! Paddy rice (flood window set by LIS, restrictive subsoil layer)
+     !-------------------------------------------------------------------------
+     logical :: paddy
+     integer :: paddy_flood_start   ! days after sowing (flood when DAS > start)
+     integer :: paddy_flood_end     ! days before maturity (flood when DAS <= DaysToHarvest - end)
+     real    :: paddy_ksat_sub      ! Ksat (mm/day) of soil layers 2..n
+     integer :: paddy_drain_days    ! days to lower the bunds after the flood window (0 = remove at once)
+     ! paddy ensemble (perturb irrigation + paddy): value lists and values per member
+     integer :: paddy_nstart, paddy_nend
+     integer, allocatable :: paddy_start_vals(:), paddy_end_vals(:)
+     integer, allocatable :: paddy_start_mem(:), paddy_end_mem(:)
+     ! End paddy
 
 
      character(len=LIS_CONST_PATH_LEN) :: PathNameOutp
@@ -284,6 +300,10 @@ contains
           allocate(AC72_struc(n)%ac72(t)%smc(AC72_struc(n)%max_No_compartments))
           allocate(AC72_struc(n)%ac72(t)%tmincli_monthly(12))
           allocate(AC72_struc(n)%ac72(t)%tmaxcli_monthly(12))
+          ! udef until read from the parameter file (stays udef where the
+          ! climatology is missing, see valid_sim check in AC72_setup)
+          AC72_struc(n)%ac72(t)%tmincli_monthly = LIS_rc%udef
+          AC72_struc(n)%ac72(t)%tmaxcli_monthly = LIS_rc%udef
        enddo
 
        ! allocate memory for Trecord arrays

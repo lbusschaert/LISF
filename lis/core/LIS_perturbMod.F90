@@ -54,7 +54,7 @@ module LIS_perturbMod
 !EOP
 
   type, public :: pert_dec_type
-     character*40,allocatable :: vname(:)     !name of the observation variables
+     character*100,allocatable :: vname(:)     !name of the observation variables
      integer     ,allocatable :: perttype(:)  !type of perturbation (0-additive, 1-multiplicative)
      real        ,allocatable :: ssdev(:) !standard deviation of perturbation
      real        ,allocatable :: stdmax(:) !standard normal max for the perturbation distribution
@@ -117,7 +117,9 @@ contains
     TRACE_ENTER("perturb_readrst")
     rstFlag = .false. 
     pertname = "none"
-    if(LIS_rc%pertrestart.eq."restart".and.LIS_rc%nperts.gt.0) then 
+    ! forcing perturbations only (no DA instance) also use the restart
+    if(LIS_rc%pertrestart.eq."restart".and.&
+         (LIS_rc%nperts.gt.0 .or. LIS_rc%perturb_forcing.ne."none")) then 
        rstFlag = .true. 
     endif
 !
@@ -183,7 +185,8 @@ contains
     integer           :: k
 
     TRACE_ENTER("perturb_writerst")
-    if(LIS_rc%nperts.gt.0) then 
+    ! forcing perturbations only (no DA instance) also write the restart
+    if(LIS_rc%nperts.gt.0 .or. LIS_rc%perturb_forcing.ne."none") then 
        
        pertname = "none"
 
@@ -281,7 +284,7 @@ contains
     
     do i=1,nvars
 
-       read(ftn,fmt='(a40)') pert_struc%vname(i)
+       read(ftn,fmt='(a100)') pert_struc%vname(i)
        read(ftn,*) pert_struc%perttype(i) , & 
             pert_struc%ssdev(i), pert_struc%stdmax(i), &
             pert_struc%zeromean(i), &

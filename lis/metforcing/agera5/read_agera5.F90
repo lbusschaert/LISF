@@ -23,6 +23,9 @@ subroutine read_agera5(n, kk, findex, order, filename, ferror)
   use LIS_logMod
   use LIS_metforcingMod
   use agera5_forcingMod, only : agera5_struc
+#if (defined SPMD)
+  use LIS_mpiMod,        only : LIS_mpi_comm, MPI_REAL, MPI_INTEGER
+#endif
 
 #if (defined USE_NETCDF3 || defined USE_NETCDF4)
   use netcdf
@@ -50,9 +53,10 @@ subroutine read_agera5(n, kk, findex, order, filename, ferror)
 
   integer :: ftn, month
   logical :: file_exists
-  integer :: tminId, tmaxId, rainfId, etoId
   integer :: nc_index, nr_index
   integer :: c, r, t, iret
+  integer :: istat, ierr
+  integer :: c0, c1, fr0, fr1, st3(3), ct3(3)
 
   real    :: tmin(agera5_struc(n)%ncold, agera5_struc(n)%nrold)
   real    :: tmax(agera5_struc(n)%ncold, agera5_struc(n)%nrold)
@@ -71,50 +75,57 @@ subroutine read_agera5(n, kk, findex, order, filename, ferror)
   nc_index = agera5_struc(n)%ncold
   month = LIS_rc%mo
 
-  inquire(file=filename, exist=file_exists)
-  if (.not. file_exists) then
-     write(LIS_logunit,*) "[ERR] AgERA5 file not found: ", trim(filename)
+  ! Read only the box of the AgERA5 grid that the spatial interpolation of all
+  ! processes uses (agera5_input_box: the union of the boxes of the processes),
+  ! not the global field. The master process opens the file, reads the box and
+  ! broadcasts it to the other processes (agera5_get_box), so that the file is
+  ! read once per run instead of once per process. The arrays keep their global
+  ! size; outside the box they are not set, and not used (interp_agera5_var
+  ! uses only the box of its own process, which lies inside).
+  ! The files are stored north to south: interpolation row R (from the south)
+  ! is file row nrold-R+1.
+  c0  = agera5_struc(n)%cg0
+  c1  = agera5_struc(n)%cg1
+  fr0 = nr_index - agera5_struc(n)%rg1 + 1
+  fr1 = nr_index - agera5_struc(n)%rg0 + 1
+  st3 = (/c0, fr0, 1/)
+  ct3 = (/c1-c0+1, fr1-fr0+1, 1/)
+
+  ! Master checks and opens the file; all processes get the status, so that
+  ! they all stop (ferror) or all go on reading together
+  istat = 0
+  ftn = -1
+  if (LIS_masterproc) then
+     inquire(file=filename, exist=file_exists)
+     if (.not. file_exists) then
+        write(LIS_logunit,*) "[ERR] AgERA5 file not found: ", trim(filename)
+        istat = 1
+     else
+        iret = nf90_open(path=trim(filename), mode=NF90_NOWRITE, ncid=ftn)
+        if (iret .ne. 0) then
+           write(LIS_logunit,*) "[ERR] Failed to open AgERA5 file: ", trim(filename)
+           istat = 1
+        endif
+     endif
+  endif
+#if (defined SPMD)
+  call MPI_Bcast(istat, 1, MPI_INTEGER, 0, LIS_mpi_comm, ierr)
+#endif
+  if (istat .ne. 0) then
      ferror = 1
      return
   endif
 
-  ! Open NetCDF file
-  iret = nf90_open(path=trim(filename), mode=NF90_NOWRITE, ncid=ftn)
-  if (iret .ne. 0) then
-     write(LIS_logunit,*) "[ERR] Failed to open AgERA5 file: ", trim(filename)
-     ferror = 1
-     return
-  endif
-
-  ! Get variable IDs
-  iret = nf90_inq_varid(ftn, 'Temperature_Air_2m_Min_24h', tminId)
-  call LIS_verify(iret, 'nf90_inq_varid failed for Temperature_Air_2m_Min_24h in read_agera5')
-
-  iret = nf90_inq_varid(ftn, 'Temperature_Air_2m_Max_24h', tmaxId)
-  call LIS_verify(iret, 'nf90_inq_varid failed for Temperature_Air_2m_Max_24h in read_agera5')
-
-  iret = nf90_inq_varid(ftn, 'Precipitation_Flux', rainfId)
-  call LIS_verify(iret, 'nf90_inq_varid failed for Precipitation_Flux in read_agera5')
-
-  iret = nf90_inq_varid(ftn, 'ReferenceET_PenmanMonteith_FAO56', etoId)
-  call LIS_verify(iret, 'nf90_inq_varid failed for Evapotranspiration_Reference_Crop in read_agera5')
-
-  ! Read data from NetCDF
-  iret = nf90_get_var(ftn, tminId, tmin)
-  call LIS_verify(iret, 'nf90_get_var failed for tmin in read_agera5')
-
-  iret = nf90_get_var(ftn, tmaxId, tmax)
-  call LIS_verify(iret, 'nf90_get_var failed for tmax in read_agera5')
-
-  iret = nf90_get_var(ftn, rainfId, rainf)
-  call LIS_verify(iret, 'nf90_get_var failed for rainf in read_agera5')
-
-  iret = nf90_get_var(ftn, etoId, eto)
-  call LIS_verify(iret, 'nf90_get_var failed for eto in read_agera5')
+  call agera5_get_box(ftn, 'Temperature_Air_2m_Min_24h', tmin)
+  call agera5_get_box(ftn, 'Temperature_Air_2m_Max_24h', tmax)
+  call agera5_get_box(ftn, 'Precipitation_Flux', rainf)
+  call agera5_get_box(ftn, 'ReferenceET_PenmanMonteith_FAO56', eto)
 
   ! Close NetCDF file
-  iret = nf90_close(ftn)
-  call LIS_verify(iret, 'nf90_close failed in read_agera5')
+  if (LIS_masterproc) then
+     iret = nf90_close(ftn)
+     call LIS_verify(iret, 'nf90_close failed in read_agera5')
+  endif
 
   ! Interpolate each variable to the LIS grid
   ! Store in order-specific array (1=ageraforc1, 2=ageraforc2)
@@ -153,6 +164,34 @@ subroutine read_agera5(n, kk, findex, order, filename, ferror)
   endif
 
 #endif
+
+contains
+
+  ! Reads variable vname of the open file ftn (master process only) in the box
+  ! c0:c1, fr0:fr1 (file rows), broadcasts it to all processes, and stores it
+  ! in the same box of fld (ncold x nrold, file row order). Every process must
+  ! call it in the same order: all processes read the same files at the same
+  ! time steps.
+  subroutine agera5_get_box(ftn, vname, fld)
+    integer, intent(in)          :: ftn
+    character(len=*), intent(in) :: vname
+    real, intent(inout)          :: fld(:,:)
+#if (defined USE_NETCDF4)
+    real    :: buf(c0:c1, fr0:fr1)
+    integer :: varid, ierr
+
+    if (LIS_masterproc) then
+       call LIS_verify(nf90_inq_varid(ftn, vname, varid), &
+            'nf90_inq_varid failed for '//vname//' in read_agera5')
+       call LIS_verify(nf90_get_var(ftn, varid, buf, start=st3, count=ct3), &
+            'nf90_get_var failed for '//vname//' in read_agera5')
+    endif
+#if (defined SPMD)
+    call MPI_Bcast(buf, size(buf), MPI_REAL, 0, LIS_mpi_comm, ierr)
+#endif
+    fld(c0:c1, fr0:fr1) = buf
+#endif
+  end subroutine agera5_get_box
 
 end subroutine read_agera5
 
@@ -199,14 +238,18 @@ subroutine interp_agera5_var(n, kk, findex, var_index, varfield, convert_rate, a
   endif
 
   ! Flatten 2D field into 1D array
+  ! varfield holds data only in the box read by read_agera5 (agera5_input_box),
+  ! which contains every input point the interpolation of this process uses:
+  ! copy only this process's box, the rest of the grid stays missing
   lb = .false.
   f = LIS_rc%udef
 
-  do r = 1, agera5_struc(n)%nrold
-     do c = 1, agera5_struc(n)%ncold
-        ! Flip row index: r=1 (north) becomes nrold (south in LIS grid)
-        t = c + (agera5_struc(n)%nrold - r) * agera5_struc(n)%ncold
-        f(t) = varfield(c, r)
+  do r = agera5_struc(n)%r0, agera5_struc(n)%r1
+     do c = agera5_struc(n)%c0, agera5_struc(n)%c1
+        ! Interpolation grid row r counts from the south; the file (varfield)
+        ! rows count from the north: file row nrold-r+1
+        t = c + (r - 1) * agera5_struc(n)%ncold
+        f(t) = varfield(c, agera5_struc(n)%nrold - r + 1)
         if (f(t) .ne. LIS_rc%udef .and. f(t) .gt. -9000.0) then
            lb(t) = .true.
         endif

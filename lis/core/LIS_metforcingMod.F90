@@ -871,7 +871,7 @@ contains
     character*100, allocatable  :: pertobjs(:)
     integer,       allocatable  :: order(:)
     real   ,       allocatable  :: ccorr(:,:)
-    character*40, allocatable   :: varname(:)    
+    character*100, allocatable  :: varname(:)    
     real   , allocatable        :: varmax(:)
     real   , allocatable        :: varmin(:)
     real   , allocatable        :: ssdev(:)
@@ -922,7 +922,7 @@ contains
           allocate(ssdev(LIS_rc%ngrid(n)))
 
           do i=1,LIS_rc%nforcepert
-             read(ftn,fmt='(a40)') varname(i)
+             read(ftn,fmt='(a100)') varname(i)
              read(ftn,*) varmin(i),varmax(i)
              write(LIS_logunit,*) '[INFO] ',varname(i),varmin(i),varmax(i)
           enddo
